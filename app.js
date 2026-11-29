@@ -144,8 +144,8 @@ async function reopenPractice() {
   try {
     const data=await restorePractice();
     if(data){usePractice(data);return;}
-    roomUrl(null);openEntry('practice');
-  } catch(e){roomUrl(null);toast(t(e.message));}
+    roomUrl(null);landing();openEntry('practice');
+  } catch(e){roomUrl(null);landing();toast(t(e.message));}
 }
 function showRestore() {
   byId('footer').hidden=true;
@@ -267,8 +267,14 @@ window.addEventListener('avalon:language',e=>setLanguage(e.detail));
 document.addEventListener('fullscreenchange',header);
 document.addEventListener('visibilitychange',()=>{if(session)refresh()});
 window.addEventListener('online',()=>{if(session)refresh()});
-header();landing();
+header();
 const restore=savedSeat(inviteAtLoad||store.get('active'));
-if(!inviteAtLoad && new URL(location.href).searchParams.get('practice')==='1')reopenPractice();
+if(!inviteAtLoad && new URL(location.href).searchParams.get('practice')==='1'){
+  main.textContent=t('restoring');
+  reopenPractice();
+}
 else if(restore)resume(restore);
-else if(inviteAtLoad)openEntry('join',/^\d{6}$/.test(inviteAtLoad)?inviteAtLoad:'');
+else {
+  landing();
+  if(inviteAtLoad)openEntry('join',/^\d{6}$/.test(inviteAtLoad)?inviteAtLoad:'');
+}
