@@ -328,7 +328,7 @@ function draw(s){
  const active=document.activeElement,hadFocus=active&&root.contains(active);
  let focusKey='',focusVal='',selStart=null,selEnd=null;
  if(hadFocus){
-   for(const k of ['data-records-tab','data-record-summary','data-ledger-link','data-records-resize','data-records-collapse','data-records-open','data-records-close','data-records-notes','data-private-seat','data-public-seat','data-plaque-player','data-draft-seat','data-open-vote','data-open-mission','data-room-input','data-note-id','data-seat-id','data-room-action','data-kick','data-edit-bot','data-settings-tab','data-room-tab']){
+   for(const k of ['data-records-tab','data-record-summary','data-ledger-link','data-records-resize','data-records-collapse','data-records-open','data-records-close','data-records-notes','data-known-player','data-private-seat','data-public-seat','data-plaque-player','data-draft-seat','data-open-vote','data-open-mission','data-room-input','data-note-id','data-seat-id','data-room-action','data-kick','data-edit-bot','data-settings-tab']){
      if(active.hasAttribute(k)){focusKey=k;focusVal=active.getAttribute(k);break;}
    }
    if(active.tagName==='INPUT'||active.tagName==='TEXTAREA'){selStart=active.selectionStart;selEnd=active.selectionEnd;}
@@ -525,20 +525,18 @@ function setup(root){
    if(privateSeat){
      const id=privateSeat.dataset.privateSeat;
      if(!s.cluesHidden && s.v.private.known.includes(id)){
-       s.modal='role';draw(s);root.querySelector('[data-known-player="'+CSS.escape(id)+'"]')?.focus({preventScroll:true});
+       s.modal='role';draw(s);
+       const row=root.querySelector('[data-known-player="'+CSS.escape(id)+'"]');
+       row?.focus({preventScroll:true});row?.scrollIntoView({block:'nearest'});
      }return;
    }
    if(publicSeat){s.readbackId=publicSeat.dataset.publicSeat;s.modal='seatReadback';draw(s);return;}
-   const hit=e.target.closest('[data-plaque-player],[data-room-action],[data-room-tab],[data-open-vote],[data-open-mission],[data-settings-tab],[data-seat-id],[data-kick],[data-edit-bot],dialog');
+   const hit=e.target.closest('[data-plaque-player],[data-room-action],[data-open-vote],[data-open-mission],[data-settings-tab],[data-seat-id],[data-kick],[data-edit-bot],dialog');
    if(!hit||!root.contains(hit))return;
    if(hit.tagName==='DIALOG'){
      const r=hit.getBoundingClientRect();
      if(e.target===hit&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)){closeLocalDialog(s);draw(s)}
      return;
-   }
-   if(hit.dataset.roomTab){
-     s.tab=hit.dataset.roomTab;const skip=hit.closest('.rt-journal')===null;
-     draw(s);if(skip)root.querySelector('.rt-journal')?.scrollIntoView({behavior:'instant',block:'nearest'});return;
    }
    if(hit.hasAttribute('data-open-vote')||hit.hasAttribute('data-open-mission')){
      const vote=hit.hasAttribute('data-open-vote');

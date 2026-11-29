@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from playwright.async_api import async_playwright, expect
-from round_checks import board_geometry, check_records, lamp, private_card, scene_performance, screenshot
+from round_checks import board_geometry, check_records, lamp, private_card, records_tab, scene_performance, screenshot
 
 
 def control(page, action):
@@ -118,7 +118,8 @@ async def run(url, screenshots, executable=None):
             await expect(pages[0].locator('.rt-seat.occupied')).to_have_count(5)
             numbers = await pages[0].locator('.rt-seat-number').all_text_contents()
             assert numbers == ['1','2','3','4','5']
-            await asyncio.gather(scene_performance(pages[0],False),scene_performance(pages[1],True))
+            await scene_performance(pages[0],False)
+            await scene_performance(pages[1],True)
             await board_geometry(pages[0],5)
             await board_geometry(pages[1],5)
             await screenshot(pages[0],screenshots,'v3-hall-desktop')
@@ -126,6 +127,18 @@ async def run(url, screenshots, executable=None):
             await screenshot(pages[1],screenshots,'v3-table-mobile',pages[1].locator('.rt-table-panel'))
             lobby_lamp=await lamp(pages[0])
             assert lobby_lamp
+            await records_tab(pages[0],'chat')
+            messages=['The table is ready.','I can send again.']
+            for message in messages:
+                await pages[0].locator('[data-room-input="chat"]').fill(message)
+                await perform(pages[0],'send','chat')
+                await asyncio.sleep(.5)
+            await expect(pages[0].locator('.rt-chat-line p').last).to_have_text(messages[-1])
+            await records_tab(pages[0],'overview')
+            await expect(control(pages[0],'invite')).to_be_enabled()
+            await control(pages[0],'settings').click()
+            await expect(control(pages[0],'saveSettings')).to_be_enabled()
+            await control(pages[0],'close').click()
 
             await asyncio.gather(*(perform(page, 'ready') for page in pages))
             await perform(pages[0], 'start')
@@ -262,7 +275,8 @@ async def run(url, screenshots, executable=None):
             await expect(pages[0].locator('.rt-shell')).to_have_attribute('data-room-phase','assassinate')
             assert (await lamp(pages[0]))!=lobby_lamp
             regular=[page for i,page in enumerate(pages) if i!=1]
-            assert len(set(await asyncio.gather(*(lamp(page) for page in regular))))==1
+            await asyncio.gather(*(expect(page.locator('.rt-shell')).to_have_attribute('data-room-phase','assassinate') for page in regular))
+            assert len(set(await asyncio.gather(*(lamp(page) for page in regular))))==1, 'Identical public phases must have identical lighting'
             await screenshot(pages[0],screenshots,'v3-phase-lighting')
             await check_records(pages[0],pages[1],state,screenshots)
 

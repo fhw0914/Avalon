@@ -120,3 +120,6 @@
 @media(prefers-reduced-motion:reduce){
  .rr-panel,.rr-panel *,.rr-launch,.rr-split{scroll-behavior:auto!important}
 }
+@media(max-width:760px){
+ body:has(.rr-drawer-open){overflow:hidden}
+}

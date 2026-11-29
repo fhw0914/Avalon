@@ -1,5 +1,7 @@
 """Public board, authenticated identity and records assertions shared by real-browser suites."""
+import asyncio
 import re
+import time
 
 from playwright.async_api import expect
 
@@ -142,6 +144,13 @@ async def check_records(page,mobile,state,directory):
       el.scrollTop=0;
       return ['auto','scroll'].includes(overflow) && max>0 && bottom>0 && window.scrollY===top;
     }"""),'History must scroll separately from the table'
+    expanded=await panel.locator('[data-attempt-index][open]').evaluate_all('els=>els.map(e=>e.dataset.attemptIndex)')
+    for index in expanded:
+        await panel.locator(f'[data-attempt-index="{index}"] summary').click()
+    await expect(panel.locator('[data-attempt-index][open]')).to_have_count(0)
+    await records_tab(page,'overview')
+    await records_tab(page,'proposals')
+    await expect(panel.locator('[data-attempt-index][open]')).to_have_count(0)
     handle=page.locator('[data-records-resize]')
     await expect(handle).to_be_visible()
     initial=(await panel.bounding_box())['width']
@@ -159,29 +168,47 @@ async def check_records(page,mobile,state,directory):
     await close_drawer(mobile)
     await expect(mobile.locator('[data-records-panel] [data-records-close]')).to_be_hidden()
 
-async def scene_performance(page,phone):
+async def scene_performance(original,phone):
     """Cold room reload, real image bytes and synthetic CPU slowdown on Chromium."""
-    cdp=await page.context.new_cdp_session(page)
+    context=await original.context.browser.new_context(
+        storage_state=await original.context.storage_state(),viewport=original.viewport_size,
+        is_mobile=phone,has_touch=phone,reduced_motion='reduce' if phone else 'no-preference')
+    page=await context.new_page()
+    cdp=await context.new_cdp_session(page)
     await cdp.send('Network.enable')
     await cdp.send('Network.setCacheDisabled',{'cacheDisabled':True})
     await cdp.send('Emulation.setCPUThrottlingRate',{'rate':4 if phone else 1})
+    responses={}
+    def response(event):
+        url=event['response']['url']
+        name=url.rsplit('/',1)[-1]
+        if re.fullmatch(r'(hall|table)(-small)?\.webp',name):
+            responses[event['requestId']]={'name':name,'status':event['response']['status']}
+    def finished(event):
+        if event['requestId'] in responses:responses[event['requestId']]['wire']=event['encodedDataLength']
+    cdp.on('Network.responseReceived',response)
+    cdp.on('Network.loadingFinished',finished)
     try:
-        if phone:await page.emulate_media(reduced_motion='reduce')
-        await page.reload()
-        await expect(page.locator('.rt-round-board')).to_be_visible()
-        await page.wait_for_function("""() => {
-          const a=performance.getEntriesByType('resource');
-          return ['hall','table'].every(name=>a.some(e=>new URL(e.name).pathname.split('/').pop().match(new RegExp('^'+name+'(-small)?[.]webp$'))));
-        }""",timeout=40000)
+        await page.goto(original.url)
+        await page.bring_to_front()
+        board=page.locator('.rt-round-board')
+        await expect(board).to_be_visible()
+        await board.scroll_into_view_if_needed()
+        stop=time.monotonic()+12
+        while sum('wire' in v for v in responses.values())<2 and time.monotonic()<stop:
+            await asyncio.sleep(.15)
         data=await page.evaluate(r"""() => {
-          const all=performance.getEntriesByType('resource');
+          const all=performance.getEntriesByType('resource'), board=document.querySelector('.rt-table-disc');
           return {images:all.filter(e=>/\/(hall|table)(-small)?\.webp$/.test(new URL(e.name).pathname))
             .map(e=>({name:new URL(e.name).pathname.split('/').pop(),bytes:e.encodedBodySize,wire:e.transferSize,ms:Math.round(e.duration)})),
             hero:all.some(e=>new URL(e.name).pathname.endsWith('/hero.webp')),
+            cssHall:getComputedStyle(document.querySelector('.rt-table-panel')).backgroundImage.split('url(').pop().split('/').pop(),
+            cssTable:getComputedStyle(board).backgroundImage.split('/').pop(),tableWidth:board.getBoundingClientRect().width,
             firstContentfulPaint:Math.round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime||0),
             readyMs:Math.round(performance.now()),
             reduced:matchMedia('(prefers-reduced-motion:reduce)').matches};
         }""")
+        data['network']=list(responses.values())
         expected={s+('-small' if phone else '')+'.webp' for s in ['hall','table']}
         assert {e['name'] for e in data['images']}==expected, data
         assert len(data['images'])==2 and all(e['bytes']>0 for e in data['images']) and not data['hero'], data
@@ -200,6 +227,7 @@ async def scene_performance(page,phone):
         await cdp.send('Emulation.setCPUThrottlingRate',{'rate':1})
         await cdp.send('Network.setCacheDisabled',{'cacheDisabled':False})
         await cdp.detach()
+        await context.close()
 
 
 async def lamp(page):

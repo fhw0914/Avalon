@@ -4,12 +4,12 @@
 .rt-table.rt-round-board {
   --name-width:min(19.5%,120px);
   --name-height:36px;
-  --plaque-size:clamp(28px,5.9cqw,42px);
+  --plaque-size:clamp(26px,5.9cqw,42px);
   --outer-x:calc(50% - var(--name-width) / 2 - 3px);
   --outer-y:calc(50% - var(--name-height) / 2 - 6px);
   --inner-x:calc(var(--outer-x) - .75 * (var(--name-width) + var(--plaque-size)) - 5px);
   --inner-y:calc(var(--outer-y) - .75 * (var(--name-height) + var(--plaque-size)) - 6px);
-  position:relative;display:block;width:100%;max-width:940px;height:auto;min-height:218px;
+  position:relative;display:block;width:100%;max-width:940px;height:auto;min-height:285px;
   max-height:470px;aspect-ratio:1.53;margin:12px auto;isolation:isolate;
 }
 .rt-round-board .rt-table-disc {
@@ -96,7 +96,11 @@
 .rt-seat-readback strong {font-size:1.25rem;color:#f1e9d6}
 .rt-seat-readback small {color:#c8c4b1}
 @container(max-width:440px) {
-  .rt-table.rt-round-board {--name-height:29px}
+  .rt-table.rt-round-board {
+    --name-height:29px;
+    --inner-x:calc(var(--outer-x) - .52 * (var(--name-width) + var(--plaque-size)) - 6px);
+    --inner-y:calc(var(--outer-y) - .99 * (var(--name-height) + var(--plaque-size)) - 8px);
+  }
   .rt-round-board .rt-name-target {padding:0 3px;gap:2px;font-size:.8rem}
   .rt-round-board .rt-bot-badge {font-size:.5rem}
   .rt-round-board .rt-seat-intel {top:-9px;width:18px;height:18px}
