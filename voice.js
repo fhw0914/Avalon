@@ -1,0 +1,575 @@
+// The authenticated signaling service decides who may share a connection. Audio
+// travels directly through WebRTC (or a configured relay), never via room chat.
+const strings = {
+  title: ['室内语音', 'Room voice'], settings: ['语音设置', 'Voice settings'],
+  join: ['加入收听', 'Join voice'], leave: ['退出语音', 'Leave voice'],
+  micOn: ['打开麦克风', 'Enable mic'], micOff: ['关闭麦克风', 'Mute mic'],
+  soundOn: ['打开扬声器', 'Unmute sound'], soundOff: ['静音扬声器', 'Mute sound'],
+  speaker: ['扬声器', 'Sound'], listening: ['收听中', 'Listening'], live: ['麦克风已开', 'Mic live'],
+  optional: ['尚未加入', 'Not joined'], ready: ['已连接', 'Connected'], peers: ['连接人数', 'Connected players'],
+  network: ['正在重新连接语音，麦克风已关闭。', 'Reconnecting to voice. Your microphone is off.'],
+  waiting: ['等待其他玩家加入语音', 'Waiting for another voice participant'],
+  linking: ['正在连接', 'Connecting'], blocked: ['此阶段暂停语音', 'Voice paused for this phase'],
+  disabled: ['房主已关闭房间语音', 'Room voice is off'], free: ['自由发言', 'Free discussion'],
+  sequential: ['顺序发言', 'Speaking turns'], evil: ['坏人频道', 'Evil channel'], turn: ['当前发言', 'Current speaker'],
+  finished: ['结束我的发言', 'End my turn'], device: ['麦克风设备', 'Microphone input'],
+  defaultMic: ['系统默认麦克风', 'System default microphone'], deviceName: ['麦克风', 'Microphone'],
+  test: ['测试麦克风', 'Test microphone'], stopTest: ['结束测试', 'Stop test'], level: ['输入音量', 'Input level'],
+  privateTest: ['本机测试持续 8 秒，仅显示输入音量。', 'The eight-second local test shows your input level.'],
+  privacy: ['语音点对点传输，必要时经中继。其他语音参与者可能获知你的网络地址。游戏不会录音、存储或转录房间语音。', 'Voice travels between participants, with a relay when needed. Peers may learn your network address. The game does not record, store or transcribe room audio.'],
+  consent: ['加入后可先收听；打开麦克风时才会请求授权。', 'Join to listen. Enabling the mic asks for microphone access.'],
+  unsupported: ['当前浏览器不支持 WebRTC 语音，仍可正常游戏和聊天。', 'This browser does not support WebRTC voice. Game controls and text chat are available.'],
+  insecure: ['请使用 HTTPS 或本机 localhost 开启麦克风。', 'Open the game over HTTPS or localhost to use the microphone.'],
+  denied: ['麦克风权限被拒绝。可继续收听，也可在浏览器的网站设置中允许麦克风。', 'Microphone access was denied. You can keep listening or allow the microphone in site settings.'],
+  missing: ['未找到可用麦克风，请检查设备后重试。', 'No microphone found. Check your device and try again.'],
+  unsupportedInput: ['浏览器无法使用此麦克风的音频格式。可更换输入设备或继续收听。', 'The browser could not capture audio from this input. Choose another microphone or continue listening.'],
+  captureError: ['麦克风无法使用，请检查其他应用或选择其他设备。', 'The microphone is unavailable. Check other apps or select another input.'],
+  noCapture: ['此浏览器无法使用麦克风。你仍可收听。', 'Microphone input is unavailable in this browser. Listening is available.'],
+  sendError: ['麦克风已连接，但音轨无法发送。请重新连接语音或选择其他输入。', 'Your microphone is available, but its audio track could not be sent. Reconnect voice or choose another input.'],
+  interruptedMic: ['语音重连后麦克风保持关闭，可手动重新打开。', 'Your microphone was switched off when the connection dropped. Enable it to speak again.'],
+  lostMic: ['麦克风已断开，请重新打开或选择其他设备。', 'Microphone disconnected. Enable it again or choose another input.'],
+  resumed: ['播放声音', 'Enable playback'], playBlocked: ['浏览器已暂停音频，点击恢复播放。', 'The browser paused audio. Tap to resume playback.'],
+  noPeers: ['其他真人玩家加入语音后，可分别调节音量。', 'Individual volume controls appear when other players join voice.'],
+  mute: ['静音', 'Mute'], unmute: ['恢复', 'Unmute'], volume: ['音量', 'Volume'],
+  failed: ['有语音连接未建立；更换网络或由部署者配置 TURN 中继。', 'A peer could not connect. Try another network or ask the operator to configure TURN.'],
+  retry: ['重新连接', 'Reconnect'], moved: ['此座位已在另一个页面加入语音。', 'This seat joined voice in another tab.'],
+  permission: ['设备授权', 'Permission'], granted: ['已授权', 'Allowed'], prompt: ['待授权', 'Ask first'], deniedStatus: ['已拒绝', 'Denied'],
+  unknown: ['由浏览器管理', 'Managed by browser'], currentDevice: ['当前使用', 'Current input'],
+  listenOnly: ['当前仅可收听', 'Listen only for this turn'], testing: ['正在本机测试', 'Local test running'],
+};
+const pathIcons = {
+  mic: '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"/>',
+  speaker: '<path d="M11 4 6 8H3v8h3l5 4zM15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>',
+  controls: '<path d="M3 6h7m4 0h7M3 12h2m4 0h12M3 18h12m4 0h2"/><circle cx="12" cy="6" r="2"/><circle cx="7" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+};
+function glyph(key) {
+  return '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'+pathIcons[key]+'</svg>';
+}
+function el(tag, cls, text) {
+  const node=document.createElement(tag);
+  if(cls)node.className=cls;
+  if(text!==undefined)node.textContent=text;
+  return node;
+}
+function button(parent, key, icon) {
+  const b=el('button','av-voice-btn');
+  b.type='button';b.dataset.voiceAction=key;
+  if(icon)b.innerHTML=glyph(icon);
+  b.append(el('span'));parent.append(b);
+  return b;
+}
+function label(button,text){button.lastElementChild.textContent=text;}
+function closeNode(n){try{n?.disconnect();}catch{/* already disconnected */}}
+function fresh(policy){return Boolean(policy?.epoch&&policy.channel!=='off');}
+function speakerAllowed(policy,id){return fresh(policy)&&(!policy.speakerId||policy.speakerId===id)&&(!policy.endsAt||Date.now()<policy.endsAt);}
+const leaseMs=6500;
+let current=null;
+
+export function disconnectVoice() {
+  if(current){current.destroy();current=null;}
+}
+export function mountVoice(host,view,context) {
+  if(!host||!view||!context?.session)return;
+  if(!current||current.code!==view.code||current.me!==view.me){
+    disconnectVoice();
+    current=new VoiceRoom(view.code,view.me);
+  }
+  current.update(host,view,context);
+}
+if(typeof window!=='undefined'){
+  window.addEventListener('pagehide',disconnectVoice);
+  window.addEventListener('offline',()=>current?.loseLease());
+}
+
+class VoiceRoom {
+  constructor(code,me){
+    this.code=code;this.me=me;this.peers=new Map();this.volumes=new Map();
+    this.devices=[];this.device='';this.speakerMuted=false;this.expanded=false;
+    this.clientId='';this.epoch='';this.cursor=0;this.outbox=[];this.generation=0;
+    this.iceServers=[];this.lastSync=0;this.needJoin=true;this.permission='unknown';
+    this.joined=false;this.testing=false;this.busyMic=false;this.micSeq=0;
+    this.tick=setInterval(()=>this.heartbeat(),180);
+    this.offDevices=()=>this.scanDevices();
+    navigator.mediaDevices?.addEventListener?.('devicechange',this.offDevices);
+    this.buildPanel();
+  }
+  t(key){return strings[key]?.[this.context?.lang==='en'?1:0]??key;}
+  update(host,view,context){
+    this.view=view;this.context=context;
+    if(this.panel.parentNode!==host)host.replaceChildren(this.panel);
+    const next=view.voice;
+    if(this.epoch!==(next?.epoch||'')){
+      this.switchEpoch(next);
+    }else this.policy=next;
+    if(context.offline&&this.joined)this.loseLease();
+    if(this.joined&&!this.pollTimer&&!this.inFlight&&fresh(this.policy))this.schedule(0);
+    this.paint();
+  }
+  switchEpoch(next){
+    this.generation++;this.policy=next;this.epoch=next?.epoch||'';
+    this.lastSync=0;this.cursor=0;this.needJoin=true;this.inFlight=null;
+    this.error='';this.networkLost=false;
+    this.clearMedia();
+    if(this.joined&&fresh(next))this.schedule(0);
+  }
+  buildPanel(){
+    const p=this.panel=el('section','voice-panel');
+    const head=el('div','av-voice-head');p.append(head);
+    const left=el('div','av-voice-title');left.innerHTML=glyph('mic');head.append(left);
+    this.title=el('h3');this.mode=el('span','av-voice-mode');left.append(this.title,this.mode);
+    this.openBtn=button(head,'settings','controls');
+    this.status=el('p','av-voice-status');this.status.setAttribute('role','status');p.append(this.status);
+    this.turn=el('p','av-voice-turn');p.append(this.turn);
+    const controls=el('div','av-voice-controls');p.append(controls);
+    this.joinBtn=button(controls,'join','speaker');this.micBtn=button(controls,'mic','mic');
+    this.speakerBtn=button(controls,'speaker','speaker');this.endBtn=button(controls,'endTurn');
+    this.playBtn=button(controls,'playback');this.retryBtn=button(controls,'retry');
+    this.notice=el('p','av-voice-notice');this.notice.setAttribute('role','status');p.append(this.notice);
+    this.detail=el('div','av-voice-details');p.append(this.detail);
+    const devices=el('label','av-voice-field');this.inputLabel=el('span');this.select=el('select');
+    this.select.dataset.voiceDevice='true';devices.append(this.inputLabel,this.select);this.detail.append(devices);
+    this.permissions=el('p','av-voice-small');this.detail.append(this.permissions);
+    const testing=el('div','av-test-row');this.detail.append(testing);
+    this.testBtn=button(testing,'test','mic');this.meter=el('meter');this.meter.min=0;this.meter.max=1;testing.append(this.meter);
+    this.testingHint=el('p','av-voice-small');this.detail.append(this.testingHint);
+    this.tally=el('span','av-voice-peer-count');this.tally.dataset.voiceOnline='';this.detail.append(this.tally);
+    this.mixer=el('div','av-peer-list');this.detail.append(this.mixer);
+    this.privacy=el('p','av-voice-small');this.detail.append(this.privacy);
+    this.exitBtn=button(this.detail,'leave');
+    this.audioBin=el('div','av-voice-media');this.audioBin.hidden=true;document.body.append(this.audioBin);
+    p.addEventListener('click',e=>{
+      const key=e.target.closest('[data-voice-action]')?.dataset.voiceAction;
+      if(key)this.action(key).catch(()=>{this.error='captureError';this.paint();});
+      const id=e.target.closest('[data-voice-mute]')?.dataset.voiceMute;
+      if(id){const pref=this.pref(id);pref.muted=!pref.muted;this.applyVolume(id);this.renderMixer(true);}
+    });
+    this.select.addEventListener('change',()=>{
+      this.device=this.select.value;
+      if(this.input||this.busyMic)this.capture(this.testing);
+    });
+    this.mixer.addEventListener('input',e=>{
+      const id=e.target.dataset.voiceVolume;
+      if(id){this.pref(id).volume=Number(e.target.value)/100;this.applyVolume(id);}
+    });
+  }
+  async action(key){
+    if(key==='settings'){
+      this.expanded=!this.expanded;
+      if(this.expanded){this.scanDevices();this.readPermission();}
+    }else if(key==='join'||key==='retry'){
+      await this.unlock();this.enter();
+    }else if(key==='leave'){
+      this.exit();
+    }else if(key==='speaker'){
+      this.speakerMuted=!this.speakerMuted;
+      if(!this.speakerMuted)await this.unlock();
+      this.advertiseMute();
+      for(const id of this.peers.keys())this.applyVolume(id);
+    }else if(key==='mic'){
+      if((this.input&&!this.testing)||this.busyMic)this.stopInput();
+      else {await this.unlock();await this.capture(false);}
+    }else if(key==='test'){
+      if(this.testing)this.stopInput();
+      else {await this.unlock();await this.capture(true);}
+    }else if(key==='playback'){
+      await this.unlock();this.replay();
+    }else if(key==='endTurn'&&this.policy?.speakerId===this.me){
+      this.stopInput();await this.context.act('endVoiceTurn',{phaseId:this.view.phaseId,epoch:this.epoch});
+    }
+    this.paint();
+  }
+  advertiseMute(){
+    document.documentElement.dataset.speakerMuted=String(this.speakerMuted);
+    window.dispatchEvent(new CustomEvent('avalon:speakerMute',{detail:{muted:this.speakerMuted}}));
+  }
+  async unlock(){
+    const AC=window.AudioContext||window.webkitAudioContext;
+    if(AC&&!this.audioContext){
+      try{this.audioContext=new AC();}catch{/* element playback remains available */}
+    }
+    if(this.audioContext?.state!=='running'){
+      try{await this.audioContext?.resume();}catch{/* retry using playback button */}
+    }
+    this.replay();
+  }
+  replay(){
+    this.needsGesture=false;
+    for(const peer of this.peers.values())if(peer.audio)peer.audio.play().catch(()=>{if(current===this){this.needsGesture=true;this.paint();}});
+  }
+  async scanDevices(){
+    try{this.devices=(await navigator.mediaDevices?.enumerateDevices()||[]).filter(d=>d.kind==='audioinput');}catch{this.devices=[];}
+    this.paint();
+  }
+  async readPermission(){
+    try{
+      const value=await navigator.permissions.query({name:'microphone'});
+      this.permission=value.state==='denied'?'deniedStatus':value.state;
+    }catch{this.permission='unknown';}
+    this.paint();
+  }
+  allowed(){return this.joined&&this.lastSync>0&&Date.now()-this.lastSync<leaseMs&&!this.context.offline&&this.policy?.canSend&&speakerAllowed(this.policy,this.me);}
+  async capture(testing){
+    if(!testing&&!this.allowed())return;
+    this.stopInput();
+    if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){this.error=window.isSecureContext?'noCapture':'insecure';this.paint();return;}
+    this.testing=testing;this.busyMic=true;this.error='';this.micError='';this.paint();
+    const epoch=this.epoch,request=this.micSeq;
+    try{
+      const audio={echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1};
+      if(this.device)audio.deviceId={exact:this.device};
+      const stillAuthorized=()=>current===this&&request===this.micSeq&&epoch===this.epoch&&(testing||this.allowed());
+      let stream;
+      try{
+        stream=await navigator.mediaDevices.getUserMedia({video:false,audio});
+      }catch(error){
+        // Some browser/device combinations reject voice-processing options even
+        // when ordinary capture is available. Keep the chosen physical input.
+        if(!['NotSupportedError','OverconstrainedError'].includes(error.name)||
+            error.constraint==='deviceId'||!stillAuthorized())throw error;
+        stream=await navigator.mediaDevices.getUserMedia({video:false,
+          audio:this.device?{deviceId:{exact:this.device}}:true});
+      }
+      if(!stillAuthorized()){
+        stream.getTracks().forEach(t=>t.stop());return;
+      }
+      this.input=stream;this.permission='granted';
+      const track=stream.getAudioTracks()[0];
+      if(!track)throw new Error('missing input');
+      track.onended=()=>{this.stopInput();this.error='lostMic';this.paint();};
+      this.localGraph=this.makeGraph(stream,false);
+      this.sendTrack=testing?null:this.prepareSendTrack(track);
+      this.wasInterrupted=false;
+      if(testing){this.testEnd=setTimeout(()=>{this.stopInput();this.paint();},8000);}
+      else {for(const p of this.peers.values())this.setSender(p,this.sendTrack);}
+      this.scanDevices();
+    }catch(e){
+      if(current!==this||request!==this.micSeq)return;
+      this.stopInput();
+      this.micError=e.name;
+      this.error=['NotAllowedError','SecurityError'].includes(e.name)?'denied':['NotFoundError','OverconstrainedError'].includes(e.name)?'missing':e.name==='NotSupportedError'?'unsupportedInput':'captureError';
+      this.readPermission();
+    }finally{if(request===this.micSeq)this.busyMic=false;this.paint();}
+  }
+  prepareSendTrack(track){
+    // Some USB and software inputs ignore the preferred mono constraint. Match
+    // the pre-negotiated voice transceiver even when a stereo device is chosen.
+    if(track.getSettings?.().channelCount>1&&this.localGraph?.source){
+      try{
+        const mono=this.audioContext.createMediaStreamDestination();
+        mono.channelCount=1;mono.channelCountMode='explicit';
+        this.localGraph.source.connect(mono);
+        this.monoInput=mono;
+        return mono.stream.getAudioTracks()[0];
+      }catch{/* Send the original capture if the browser cannot mix the input. */}
+    }
+    return track;
+  }
+  stopInput(){
+    this.micSeq++;this.busyMic=false;clearTimeout(this.testEnd);
+    this.input?.getTracks().forEach(t=>{t.enabled=false;t.onended=null;t.stop();});
+    if(this.monoInput){
+      this.monoInput.stream.getTracks().forEach(t=>t.stop());
+      closeNode(this.monoInput);this.monoInput=null;
+    }
+    this.sendTrack=null;this.input=null;this.testing=false;this.releaseGraph(this.localGraph);this.localGraph=null;
+    for(const peer of this.peers.values())this.setSender(peer,null);
+  }
+  setSender(peer,track){
+    const sender=peer.tx?.sender;
+    if(!sender)return;
+    sender.replaceTrack(track).catch(error=>{
+      if(this.peers.get(peer.id)===peer&&track===this.sendTrack&&track){
+        this.micError=error.name;this.error='sendError';this.paint();
+      }
+    });
+  }
+  makeGraph(stream,output){
+    if(!this.audioContext)return null;
+    try{
+      const source=this.audioContext.createMediaStreamSource(stream);
+      const analyser=this.audioContext.createAnalyser();analyser.fftSize=512;
+      source.connect(analyser);
+      let gain=null;
+      if(output){gain=this.audioContext.createGain();gain.gain.value=0;analyser.connect(gain);gain.connect(this.audioContext.destination);}
+      return {source,analyser,gain,samples:new Uint8Array(analyser.fftSize)};
+    }catch{return null;}
+  }
+  releaseGraph(g){if(g){closeNode(g.source);closeNode(g.analyser);closeNode(g.gain);}}
+  level(g){
+    if(!g)return 0;
+    g.analyser.getByteTimeDomainData(g.samples);
+    let power=0;for(const n of g.samples)power+=((n-128)/128)**2;
+    return Math.min(1,Math.sqrt(power/g.samples.length)*4);
+  }
+  enter(){
+    if(typeof RTCPeerConnection==='undefined'||!window.isSecureContext){this.error=window.isSecureContext?'unsupported':'insecure';this.paint();return;}
+    this.exit();
+    this.joined=true;this.clientId=crypto.randomUUID();this.needJoin=true;this.error='';
+    this.schedule(0);this.paint();
+  }
+  exit(){
+    if(this.joined&&this.clientId&&fresh(this.policy)){
+      this.post({leave:true,after:this.cursor,signals:[]}).catch(()=>{});
+    }
+    this.generation++;this.inFlight=null;this.joined=false;this.needJoin=true;this.cursor=0;this.lastSync=0;
+    this.clearMedia();this.networkLost=false;this.needsGesture=false;this.error='';
+  }
+  clearMedia(){
+    clearTimeout(this.pollTimer);this.pollTimer=null;
+    this.stopInput();
+    for(const id of [...this.peers.keys()])this.drop(id);
+    this.outbox=[];
+  }
+  loseLease(){
+    if(!this.joined||this.networkLost)return;
+    this.wasInterrupted=Boolean(this.input||this.busyMic)||this.wasInterrupted;
+    this.networkLost=true;this.lastSync=0;this.generation++;this.inFlight=null;
+    this.clearMedia();
+    // Restart with a fresh instance so both sides discard earlier SDP and ICE.
+    this.clientId=crypto.randomUUID();this.needJoin=true;this.cursor=0;
+    this.schedule(1200);this.paint();
+  }
+  schedule(delay){
+    if(!this.joined||!fresh(this.policy)||this.inFlight||this.context.offline||this.expiredEpoch===this.epoch)return;
+    clearTimeout(this.pollTimer);
+    this.pollTimer=setTimeout(()=>{this.pollTimer=null;this.sync();},delay);
+  }
+  post(fields){
+    const body={clientId:this.clientId,epoch:this.epoch,...fields};
+    return this.context.voiceRequest('/api/rooms/'+this.code+'/voice',{method:'POST',body});
+  }
+  async sync(){
+    if(!this.joined||!fresh(this.policy)||this.inFlight||this.context.offline||this.expiredEpoch===this.epoch)return;
+    const generation=this.generation;
+    this.inFlight={generation};
+    const batch=this.outbox.slice(0,30);
+    let pause=1000;
+    try{
+      const response=await this.post({join:this.needJoin,config:this.needJoin,after:this.cursor,signals:batch});
+      if(current!==this||generation!==this.generation||response.voice?.epoch!==this.epoch)return;
+      this.lastSync=Date.now();this.needJoin=false;this.networkLost=false;this.policy=response.voice;
+      if(response.iceServers)this.iceServers=response.iceServers;
+      const keys=new Set(batch.map(m=>m.key));this.outbox=this.outbox.filter(m=>!keys.has(m.key));
+      const peers=response.peers.filter(p=>p.id!==this.me);
+      const known=new Map(peers.map(p=>[p.id,p.clientId]));
+      for(const [id,p] of this.peers)if(known.get(id)!==p.clientId)this.drop(id);
+      for(const member of peers)if(!this.peers.has(member.id))this.addPeer(member);
+      for(const message of response.signals){
+        if(generation!==this.generation)break;
+        const peer=this.peers.get(message.from);
+        if(peer?.clientId===message.fromClient)await this.receive(peer,message);
+        this.cursor=Math.max(this.cursor,message.id);
+      }
+      pause=this.outbox.length?35:[...this.peers.values()].some(p=>p.pc.connectionState!=='connected')?650:1500;
+    }catch(e){
+      if(generation!==this.generation)return;
+      if(e.message==='ACCESS'){
+        if(batch.length){this.outbox=[];pause=100;}
+        else {this.exit();this.error='moved';}
+      }else if(e.message==='STALE_PHASE'){
+        this.clearMedia();this.lastSync=0;this.networkLost=true;this.context.refresh();pause=600;
+      }else{
+        this.loseLease();pause=1800;
+      }
+    }finally{
+      if(generation===this.generation){this.inFlight=null;this.schedule(pause);this.paint();}
+    }
+  }
+  enqueue(peer,kind,data){
+    if(this.peers.get(peer.id)!==peer||!fresh(this.policy))return;
+    this.outbox.push({to:peer.id,toClient:peer.clientId,key:crypto.randomUUID(),kind,data});
+    this.schedule(30);
+  }
+  addPeer(member){
+    const pc=new RTCPeerConnection({iceServers:this.iceServers,bundlePolicy:'max-bundle'});
+    const peer={...member,pc,queue:[],restartCount:0,offerer:this.me<member.id};
+    this.peers.set(member.id,peer);
+    pc.onicecandidate=e=>{if(e.candidate)this.enqueue(peer,'ice',e.candidate.toJSON());};
+    pc.ontrack=e=>this.attach(peer,e.track);
+    pc.onconnectionstatechange=()=>{
+      if(this.peers.get(peer.id)!==peer)return;
+      if(pc.connectionState==='connected')peer.restartCount=0;
+      if(pc.connectionState==='failed'&&peer.offerer&&peer.restartCount<2){peer.restartCount++;this.offer(peer,true);}
+      this.paint();
+    };
+    if(peer.offerer){
+      peer.tx=pc.addTransceiver('audio',{direction:this.policy.canSend?'sendrecv':'recvonly'});
+      this.offer(peer,false);
+    }
+    return peer;
+  }
+  async offer(peer,restart){
+    try{
+      if(this.allowed()&&this.input&&!this.testing)await peer.tx.sender.replaceTrack(this.sendTrack);
+      const offer=await peer.pc.createOffer({iceRestart:restart});
+      await peer.pc.setLocalDescription(offer);
+      this.enqueue(peer,'offer',peer.pc.localDescription.sdp);
+    }catch{if(this.peers.get(peer.id)===peer){this.error='failed';this.paint();}}
+  }
+  async receive(peer,msg){
+    const pc=peer.pc;
+    try{
+      if(msg.kind==='ice'){
+        if(pc.remoteDescription)await pc.addIceCandidate(msg.data);
+        else if(peer.queue.length<80)peer.queue.push(msg.data);
+        return;
+      }
+      if(msg.kind==='offer'&&peer.offerer||msg.kind==='answer'&&!peer.offerer)return;
+      await pc.setRemoteDescription({type:msg.kind,sdp:msg.data});
+      if(this.peers.get(peer.id)!==peer)return;
+      for(const c of peer.queue.splice(0))await pc.addIceCandidate(c).catch(()=>{});
+      if(msg.kind==='offer'){
+        peer.tx=pc.getTransceivers().find(t=>t.receiver.track.kind==='audio');
+        if(!peer.tx)return;
+        peer.tx.direction=this.policy.canSend?'sendrecv':'recvonly';
+        if(this.allowed()&&this.input&&!this.testing)await peer.tx.sender.replaceTrack(this.sendTrack);
+        await pc.setLocalDescription(await pc.createAnswer());
+        this.enqueue(peer,'answer',pc.localDescription.sdp);
+      }
+    }catch{
+      if(this.peers.get(peer.id)===peer&&msg.kind!=='ice'){this.error='failed';this.paint();}
+    }
+  }
+  attach(peer,track){
+    if(this.peers.get(peer.id)!==peer||track.kind!=='audio'||!speakerAllowed(this.policy,peer.id)){
+      track.enabled=false;return;
+    }
+    this.resetOutput(peer);
+    const stream=new MediaStream([track]);peer.remote=track;
+    peer.audio=el('audio');peer.audio.setAttribute('playsinline','');peer.audio.autoplay=true;peer.audio.muted=true;
+    peer.audio.dataset.voiceAudio=peer.id;peer.audio.srcObject=stream;this.audioBin.append(peer.audio);
+    peer.graph=this.makeGraph(stream,true);
+    this.applyVolume(peer.id);
+    peer.audio.play().catch(()=>{if(this.peers.get(peer.id)===peer){this.needsGesture=true;this.paint();}});
+  }
+  pref(id){
+    if(!this.volumes.has(id))this.volumes.set(id,{volume:1,muted:false});
+    return this.volumes.get(id);
+  }
+  applyVolume(id){
+    const p=this.peers.get(id);if(!p?.audio)return;
+    const pref=this.pref(id), permitted=speakerAllowed(this.policy,id)&&this.lastSync>0;
+    const volume=permitted&&!pref.muted&&!this.speakerMuted?pref.volume:0;
+    p.audio.dataset.outputVolume=String(volume);
+    if(p.graph?.gain){p.audio.muted=true;p.graph.gain.gain.value=volume;}
+    else {p.audio.volume=volume;p.audio.muted=volume===0;}
+  }
+  resetOutput(p){
+    this.releaseGraph(p.graph);p.graph=null;
+    if(p.audio){p.audio.pause();p.audio.srcObject=null;p.audio.remove();p.audio=null;}
+    if(p.remote)p.remote.enabled=false;
+  }
+  drop(id){
+    const p=this.peers.get(id);if(!p)return;
+    this.peers.delete(id);this.resetOutput(p);
+    p.pc.ontrack=p.pc.onicecandidate=p.pc.onconnectionstatechange=null;p.pc.close();
+    this.outbox=this.outbox.filter(s=>s.to!==id);
+  }
+  heartbeat(){
+    if(this.joined&&this.lastSync&&Date.now()-this.lastSync>=leaseMs)this.loseLease();
+    if(this.policy?.endsAt&&Date.now()>=this.policy.endsAt&&this.expiredEpoch!==this.epoch){
+      this.expiredEpoch=this.epoch;this.generation++;this.inFlight=null;this.clearMedia();this.lastSync=0;
+      this.context.refresh();this.paint();
+    }
+    const levels=new Map();
+    const ownLevel=this.level(this.localGraph);
+    this.meter.value=ownLevel;
+    if(this.input&&!this.testing&&this.allowed())levels.set(this.me,ownLevel);
+    for(const [id,p] of this.peers){
+      if(p.graph&&speakerAllowed(this.policy,id))levels.set(id,this.level(p.graph));
+    }
+    const table=this.panel.closest('.rt-shell');
+    if(table)for(const seat of table.querySelectorAll('[data-seat-id]')){
+      const id=seat.dataset.seatId,active=(levels.get(id)||0)>0.075;
+      seat.classList.toggle('voice-speaking',active);
+      seat.classList.toggle('voice-current-turn',this.policy?.speakerId===id);
+      seat.style.setProperty('--voice-strength',Math.round((levels.get(id)||0)*6)+'px');
+    }
+    this.paintTime();
+  }
+  paintTime(){
+    const currentSpeaker=this.policy?.speakerId;
+    this.turn.hidden=!currentSpeaker;
+    if(!currentSpeaker)return;
+    const person=this.view?.players.find(p=>p.id===currentSpeaker);
+    const seconds=Math.max(0,Math.ceil((this.policy.endsAt-Date.now())/1000));
+    const value=this.t('turn')+' · '+(person?.name||'')+' · '+seconds+'s';
+    if(this.turn.textContent!==value)this.turn.textContent=value;
+  }
+  paint(){
+    if(!this.view||!this.context)return;
+    const t=k=>this.t(k), active=fresh(this.policy), supported=typeof RTCPeerConnection!=='undefined'&&window.isSecureContext;
+    const peers=[...this.peers.values()];
+    const online=peers.filter(p=>p.pc.connectionState==='connected').length;
+    const failed=peers.some(p=>p.pc.connectionState==='failed');
+    const enabled=this.view.settings.voiceEnabled!==false;
+    const listening=this.joined&&active;
+    this.panel.dataset.joined=String(this.joined);this.panel.dataset.canSend=String(!!this.allowed());
+    this.title.textContent=t('title');
+    this.panel.dataset.voiceChannel=this.policy?.channel||'off';
+    this.mode.textContent=active?t(this.policy.channel==='evil'?'evil':this.policy.mode==='sequential'?'sequential':'free'):t(enabled?'blocked':'disabled');
+    this.detail.hidden=!this.expanded;
+    this.openBtn.setAttribute('aria-expanded',String(this.expanded));
+    label(this.openBtn,t('settings'));label(this.joinBtn,t('join'));
+    this.joinBtn.hidden=this.joined||!active;this.joinBtn.disabled=!supported||this.context.offline;
+    const live=!!(this.input&&!this.testing);
+    label(this.micBtn,t(live?'micOff':'micOn'));this.micBtn.hidden=!this.joined;
+    this.micBtn.disabled=!this.allowed()||this.busyMic;this.micBtn.setAttribute('aria-pressed',String(live));
+    label(this.speakerBtn,t(this.speakerMuted?'soundOn':'soundOff'));this.speakerBtn.hidden=!this.joined;
+    this.speakerBtn.setAttribute('aria-pressed',String(this.speakerMuted));
+    label(this.endBtn,t('finished'));this.endBtn.hidden=!this.policy?.speakerId||this.policy.speakerId!==this.me;
+    label(this.exitBtn,t('leave'));this.exitBtn.hidden=!this.joined;
+    label(this.playBtn,t('resumed'));this.playBtn.hidden=!this.needsGesture&&!(this.joined&&this.audioContext&&this.audioContext.state!=='running');
+    label(this.retryBtn,t('retry'));this.retryBtn.hidden=!failed&&this.error!=='failed';
+    this.status.textContent=!active?t(enabled?'blocked':'disabled'):!this.joined?t('consent'):
+      this.networkLost?t('network'):!this.lastSync?t('linking'):(!online&&!peers.length?t('waiting'):t(live?'live':this.policy.canSend?'listening':'listenOnly')+' · '+online+'/'+peers.length+' '+t('ready'));
+    this.paintTime();
+    this.panel.dataset.micState=this.busyMic?'requesting':this.testing?'testing':live?'live':'off';
+    this.panel.dataset.micError=this.micError||'';
+    let issue=this.error||(!this.networkLost&&this.wasInterrupted?'interruptedMic':'');
+    if(!supported)issue=window.isSecureContext?'unsupported':'insecure';
+    else if(failed&&!issue)issue='failed';
+    else if(this.needsGesture&&!issue)issue='playBlocked';
+    this.notice.hidden=!issue;this.notice.textContent=issue?t(issue):'';
+    this.inputLabel.textContent=t('device');
+    this.permissions.textContent=t('permission')+' · '+t(this.permission);
+    const choices=[{id:'',name:t('defaultMic')},...this.devices.filter(d=>d.deviceId&&d.deviceId!=='default')
+      .map((d,i)=>({id:d.deviceId,name:d.label||t('deviceName')+' '+(i+1)}))];
+    const choicesKey=JSON.stringify(choices);
+    if(choicesKey!==this.choicesKey){
+      this.choicesKey=choicesKey;this.select.replaceChildren();
+      for(const choice of choices){const option=el('option','',choice.name);option.value=choice.id;this.select.append(option);}
+      this.select.value=this.device;
+    }
+    this.testBtn.disabled=live||!!this.context.offline;
+    label(this.testBtn,t(this.testing?'stopTest':'test'));
+    this.meter.setAttribute('aria-label',t('level'));
+    this.testingHint.textContent=t(this.testing?'testing':'privateTest');this.privacy.textContent=t('privacy');
+    this.tally.textContent=t('peers')+' · '+online;this.tally.dataset.count=String(online);
+    this.tally.hidden=!listening;this.renderMixer();
+  }
+  renderMixer(force=false){
+    const participants=[...this.peers].map(([id])=>[id,this.view.players.find(p=>p.id===id)?.name||id]);
+    const listKey=this.context.lang+JSON.stringify(participants);
+    if(listKey===this.listKey&&!force)return;
+    this.listKey=listKey;this.mixer.replaceChildren();
+    if(!participants.length){this.mixer.append(el('p','av-voice-small',this.t('noPeers')));return;}
+    for(const [id,name] of participants){
+      const row=el('div','av-peer-row');
+      const title=el('span','av-peer-name',name);const range=el('input');
+      const pref=this.pref(id);
+      range.type='range';range.min=0;range.max=100;range.value=pref.volume*100;
+      range.dataset.voiceVolume=id;range.setAttribute('aria-label',name+' · '+this.t('volume'));
+      const mute=el('button','av-peer-mute',this.t(pref.muted?'unmute':'mute'));
+      mute.type='button';mute.dataset.voiceMute=id;mute.setAttribute('aria-label',name+' · '+mute.textContent);
+      mute.setAttribute('aria-pressed',String(pref.muted));row.append(title,range,mute);this.mixer.append(row);
+    }
+  }
+  destroy(){
+    this.exit();clearInterval(this.tick);
+    navigator.mediaDevices?.removeEventListener?.('devicechange',this.offDevices);
+    this.audioContext?.close().catch(()=>{});
+    this.panel.remove();this.audioBin.remove();
+    if(this.speakerMuted){this.speakerMuted=false;this.advertiseMute();}
+  }
+}
