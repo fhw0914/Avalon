@@ -1,11 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createRoom, joinRoom, touchPlayer, applyAction, viewRoom, QUEST_SIZES, getDeck, faction} from '../server/game.mjs';
+import {createRoom, joinRoom, touchPlayer, applyAction, viewRoom, QUEST_SIZES, getDeck, faction, advanceClock} from '../server/game.mjs';
 
 const now = 1_000_000;
 const counts = {5:2, 6:2, 7:3, 8:3, 9:3, 10:4};
 function act(r, id, type, data = {}) {
-  applyAction(r, id, {type, phaseId:r.phaseId, ...data}, now);
+  applyAction(r,id,{type,phaseId:r.phaseId,...data},Math.max(r.phaseSince,now));
 }
 function rejected(code, action) { assert.throws(action, err => err.code === code, code); }
 function lobby(n = 5, settings = {}) {
@@ -31,17 +31,27 @@ const nextSeat = (r,id) => ids(r)[(ids(r).indexOf(id) + 1) % r.players.length];
 const priorSeat = (r,id) => ids(r)[(ids(r).indexOf(id) + r.players.length - 1) % r.players.length];
 function propose(r, quest = r.quest, preferredPlayers = []) {
   const team = [...new Set([...preferredPlayers, ...ids(r)])].slice(0, QUEST_SIZES[r.settings.capacity][quest - 1]);
-  act(r, r.leaderId, 'propose', {quest, team});
+  act(r,r.leaderId,'initialTeam',{quest,team});
+  while (r.phase==='discussion') {
+    const v=viewRoom(r,r.leaderId,r.phaseSince);
+    if (v.discussion.speakerId) act(r,v.discussion.speakerId,'endVoiceTurn',{epoch:v.voice.epoch});
+    else act(r,r.leaderId,'finishDiscussion');
+  }
+  act(r,r.leaderId,'finalTeam',{quest,team});
   return team;
 }
 function castVotes(r, approvalCount = r.players.length) {
-  ids(r).forEach((id,i) => act(r, id, 'vote', {approve:i < approvalCount}));
+  ids(r).forEach((id,i) => act(r,id,'vote',{approve:i<approvalCount}));
+  assert.equal(r.phase,'voteReveal');
+  advanceClock(r,r.revealState.endsAt);
 }
 function completeQuest(r, failCount = 0, quest = r.quest) {
   const fails = evil(r).slice(0, failCount);
   const team = propose(r, quest, fails);
   castVotes(r);
-  for (const id of team) act(r, id, 'mission', {success:!fails.includes(id)});
+  for (const id of team) act(r,id,'mission',{success:!fails.includes(id)});
+  assert.equal(r.phase,'missionReveal');
+  advanceClock(r,r.revealState.endsAt);
 }
 for (const n of [5,6,7,8,9,10]) {
   test(n + ' players: correct deck, seats, roster, team sizes, first leader, and all eight visibility rules', () => {
@@ -50,7 +60,7 @@ for (const n of [5,6,7,8,9,10]) {
       assert.equal(evil(r).length, counts[n]);
       assert.equal(good(r).length, n - counts[n]);
       assert.ok(ids(r).includes(r.leaderId));
-      assert.equal(r.phase, 'propose');
+      assert.equal(r.phase, 'initialTeam');
       assert.equal(r.ladyId, null);
       for (const id of ids(r)) {
         const view = viewRoom(r, id, now);
@@ -108,7 +118,7 @@ test('drafts are public, leader validated, wrong size/duplicates rejected; revea
   readyAndStart(r);
   rejected('ROOM_STARTED', () => joinRoom(r,'new','Visitor',now));
   rejected('WRONG_PHASE', () => act(r,r.hostId,'ready',{ready:false}));
-  rejected('WRONG_PHASE', () => act(r,r.leaderId,'propose',{quest:1,team:ids(r).slice(0,2)}));
+  rejected('WRONG_PHASE', () => act(r,r.leaderId,'initialTeam',{quest:1,team:ids(r).slice(0,2)}));
   act(r,'p1','confirm');
   rejected('DUPLICATE', () => act(r,'p1','confirm'));
   for (const id of ids(r).slice(1)) act(r,id,'confirm');
@@ -116,14 +126,14 @@ test('drafts are public, leader validated, wrong size/duplicates rejected; revea
   rejected('NOT_LEADER', () => act(r,nonLeader,'draft',{quest:1,team:['p1']}));
   rejected('ILLEGAL_TEAM', () => act(r,r.leaderId,'draft',{quest:1,team:['p1','p1']}));
   rejected('ILLEGAL_TEAM', () => act(r,r.leaderId,'draft',{quest:1,team:['absent']}));
-  rejected('ILLEGAL_TEAM', () => act(r,r.leaderId,'propose',{quest:1,team:['p1']}));
-  rejected('ILLEGAL_QUEST', () => act(r,r.leaderId,'propose',{quest:2,team:ids(r).slice(0,3)}));
+  rejected('ILLEGAL_TEAM', () => act(r,r.leaderId,'initialTeam',{quest:1,team:['p1']}));
+  rejected('ILLEGAL_QUEST', () => act(r,r.leaderId,'initialTeam',{quest:2,team:ids(r).slice(0,3)}));
   act(r,r.leaderId,'draft',{quest:1,team:[nonLeader]});
   assert.deepEqual(viewRoom(r,nonLeader,now).team,[nonLeader]);
   const oldPhaseId = r.phaseId;
   propose(r);
   castVotes(r,0);
-  rejected('STALE_PHASE', () => act(r,r.leaderId,'propose',{phaseId:oldPhaseId,quest:1,team:ids(r).slice(0,2)}));
+  rejected('STALE_PHASE', () => act(r,r.leaderId,'initialTeam',{phaseId:oldPhaseId,quest:1,team:ids(r).slice(0,2)}));
 });
 test('private team votes stay sealed; tie rejected, leader rotates, next approved team resets track', () => {
   const r = begin(6);
@@ -138,7 +148,9 @@ test('private team votes stay sealed; tie rejected, leader rotates, next approve
   assert.equal(v.private.voted,false);
   rejected('DUPLICATE', () => act(r,order[0],'vote',{approve:true}));
   for (let i=1;i<order.length;i++) act(r,order[i],'vote',{approve:i<=3});
-  assert.equal(r.phase,'propose');
+  assert.equal(r.phase,'voteReveal');
+  advanceClock(r,r.revealState.endsAt);
+  assert.equal(r.phase,'initialTeam');
   assert.equal(r.rejections,1);
   assert.equal(r.leaderId,nextSeat(r,initial));
   assert.equal(r.history[0].votes[order[0]],false);
@@ -149,7 +161,7 @@ test('private team votes stay sealed; tie rejected, leader rotates, next approve
 });
 test('exactly five consecutive rejected teams end a game immediately', () => {
   const r = begin(5);
-  for (let i=0;i<5;i++) { assert.equal(r.phase,'propose'); propose(r); castVotes(r,2); }
+  for (let i=0;i<5;i++) { assert.equal(r.phase,'initialTeam'); propose(r); castVotes(r,2); }
   assert.equal(r.phase,'ended');
   assert.equal(r.ending,'fiveRejections');
   assert.equal(r.winner,'evil');
@@ -175,7 +187,7 @@ test('only team members can play, good cannot fail, individual mission ballots r
   assert.equal(r.results[0].success,false);
   assert.equal(r.results[0].failCount,1);
   assert.equal(r.results[0].successCount,1);
-  assert.deepEqual(Object.keys(r.results[0]).sort(),['quest','team','leaderId','success','failCount','successCount'].sort());
+  assert.deepEqual(Object.keys(r.results[0]).sort(),['quest','team','leaderId','success','failCount','successCount','threshold','id','attempt','goodScore','evilScore','nextPhase','nextLeaderId'].sort());
 });
 for (const n of [7,8,9,10]) {
   test(n + ' players: Quest 4 with zero, one, and two Fail cards, even out of sequence', () => {
@@ -211,7 +223,7 @@ test('Lady begins on first leader’s right, checks privately after completion c
   const initial=r.ladyId;
   assert.equal(initial,priorSeat(r,r.leaderId));
   completeQuest(r,1,3);
-  assert.equal(r.phase,'propose');
+  assert.equal(r.phase,'initialTeam');
   completeQuest(r,0,1);
   assert.equal(r.phase,'lady');
   const second = nextSeat(r,initial);
@@ -292,6 +304,8 @@ test('refresh preserves identity and vote; offline host keeps seat and game surv
   assert.equal(viewRoom(saved,viewer,now).players.find(p=>p.id===saved.hostId).online,false);
   assert.equal(viewRoom(saved,viewer,now+40_000).players.find(p=>p.id===viewer).online,false);
   for (const id of ids(saved).filter(id=>id!==saved.hostId)) act(saved,id,'vote',{approve:true});
+  assert.equal(saved.phase,'voteReveal');
+  advanceClock(saved,saved.revealState.endsAt);
   assert.equal(saved.phase,'mission');
   touchPlayer(saved,saved.hostId,now+200_000);
   assert.equal(viewRoom(saved,saved.hostId,now+200_000).private.role,r.roles[r.hostId]);
@@ -309,8 +323,8 @@ test('independent rooms, own-only member view, chat rate and input limits and st
   rejected('BAD_INPUT', () => act(r,'p2','chat',{text:'  '}));
   rejected('BAD_INPUT', () => act(r,'p2','chat',{text:'x'.repeat(501)}));
   rejected('BAD_INPUT', () => act(r,'p2','invalid'));
-  assert.equal(r.phase,'propose');
-  assert.equal(other.phase,'propose');
+  assert.equal(r.phase,'initialTeam');
+  assert.equal(other.phase,'initialTeam');
   completeQuest(r);
   assert.equal(other.results.length,0);
   assert.equal(other.history.length,0);

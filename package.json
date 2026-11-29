@@ -1,13 +1,20 @@
 {
   "name": "avalon-online",
-  "version": "1.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
-  "engines": {"node": ">=22.13"},
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node server/local.mjs",
     "dev": "node server/local.mjs --browser-qa",
     "test": "node --test test/*.test.mjs",
-    "build": "node scripts/build.mjs"
+    "build": "node scripts/build.mjs",
+    "prestart": "node scripts/prepare-speech.mjs",
+    "predev": "node scripts/prepare-speech.mjs"
+  },
+  "dependencies": {
+    "@spelling-creator/spellophone": "0.2.1"
   }
 }

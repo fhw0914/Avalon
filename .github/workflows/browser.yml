@@ -1,7 +1,7 @@
 name: Browser acceptance
 on:
   push:
-    branches: [main]
+    branches: [main, feature/immersive-gameplay-v2]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -18,6 +18,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Prepare offline speech engine
+        run: npm ci --ignore-scripts --no-audit --no-fund && node scripts/prepare-speech.mjs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

@@ -1,3 +1,5 @@
+import './prepare-speech.mjs';
+import {bundleModules} from './bundle-modules.mjs';
 import { createHash } from 'node:crypto';
 import { sourceArchive } from './release.mjs';
 import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
@@ -9,6 +11,7 @@ const publicDir = join(root, 'public');
 const output = join(root, 'dist');
 const types = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.wasm':'application/wasm', '.gz':'application/gzip', '.txt':'text/plain; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml; charset=utf-8', '.webp': 'image/webp', '.png': 'image/png',
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.ico': 'image/x-icon',
@@ -16,37 +19,8 @@ const types = {
   '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf',
 };
 
-// Bundle only the named local ESM dependencies reachable from the HTTP handler.
-// Keep each source module in its own lexical scope in the standalone Worker.
 async function bundleApi() {
-  const bundled = new Map();
-  const visiting = new Set();
-  const variable = name => 'mod_' + name.replaceAll('-', '_');
-  async function visit(name) {
-    if (bundled.has(name)) return;
-    if (visiting.has(name)) throw new Error('Circular Worker import: ' + name);
-    visiting.add(name);
-    const source = await readFile(join(root, 'server', name + '.mjs'), 'utf8');
-    const dependencies = [];
-    const symbols = [];
-    const code = source
-      .replace(/^import\s+\{([^{}]+)\}\s+from\s+['"]\.\/([a-z][a-z0-9-]*)\.mjs['"];?[ \t]*$/gm,
-        (_, imported, dependency) => {
-          dependencies.push(dependency);
-          const bindings = imported.trim().replace(/\s+as\s+/g, ': ');
-          return 'const {' + bindings + '} = ' + variable(dependency) + ';';
-        })
-      .replace(/^export (?=(?:async )?(?:function|const|class) (\w+))/gm, (_, symbol) => {
-        symbols.push(symbol);
-        return '';
-      });
-    if (/^\s*(import\s|export\s)/m.test(code)) throw new Error('Unsupported module declaration in ' + name);
-    for (const dependency of dependencies) await visit(dependency);
-    bundled.set(name, 'const ' + variable(name) + ' = (() => {\n' + code + '\nreturn {' + symbols.join(', ') + '};\n})();\n');
-    visiting.delete(name);
-  }
-  await visit('api');
-  return [...bundled.values()].join('\n') + '\nconst api = mod_api;\n';
+  return (await bundleModules('api'))+'\nconst api=entryModule;\n';
 }
 
 function assetEntry(key, type, bytes, filename) {

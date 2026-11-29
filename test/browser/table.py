@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import re
+import time
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -91,57 +92,159 @@ async def run(url, screenshots, executable=None):
             await set_language(pages[1], 'en')
             await capture(pages[1], screenshots, 'home-mobile-en')
 
-            host, _ = await enter(pages[0], url, 'QA Arthur')
+            host, create_url = await enter(pages[0], url, 'QA Arthur')
             code = host['code']
             sessions = [host]
             for index, name in enumerate(['QA Gwen', 'QA Gawain', 'QA Elaine', 'QA Tristan'], 1):
+                if index == 1:
+                    await expect(pages[0].locator('.rt-seat.empty')).to_have_count(4)
                 membership, _ = await enter(pages[index], url, name, code, invite=index > 1)
                 sessions.append(membership)
             views = {seat['playerId']: page for seat, page in zip(sessions, pages)}
-            await expect(pages[0].locator('[data-seat-id]')).to_have_count(5)
-            await capture(pages[0], screenshots, 'waiting-room')
-
+            async def state_for(index=0):
+                response = await profiles[index].request.get(create_url.rstrip('/') + '/' + code + '/state',
+                    headers={'Authorization': 'Bearer ' + sessions[index]['token']})
+                assert response.ok, f'State HTTP {response.status}'
+                return (await response.json())['state']
+            async def phase(expected):
+                deadline = time.monotonic() + 45
+                while time.monotonic() < deadline:
+                    state = await state_for()
+                    if state['phase'] == expected:
+                        return state
+                    await asyncio.sleep(.35)
+                raise AssertionError(f'Expected {expected}, got {state["phase"]}')
+            await expect(pages[0].locator('.rt-seat.occupied')).to_have_count(5)
+            numbers = await pages[0].locator('.rt-seat-number').all_text_contents()
+            assert numbers == ['1','2','3','4','5']
+            await capture(pages[0], screenshots, 'v2-numbered-table')
             await asyncio.gather(*(perform(page, 'ready') for page in pages))
             await perform(pages[0], 'start')
-            roles = {}
-            state = None
-            for seat, page in zip(sessions, pages):
-                await control(page, 'showCard').click()
-                state = await perform(page, 'confirm')
-                roles[seat['playerId']] = state['private']['role']
-            assert state['phase'] == 'propose'
+            own = await asyncio.gather(*(state_for(i) for i in range(5)))
+            roles = {v['me']:v['private']['role'] for v in own}
+            evil = {'minion','assassin','morgana','mordred','oberon'}
+            captured_private = False
+            for page, state in zip(pages, own):
+                assert state['phase'] == 'reveal' and state['revealed'] is None
+                assert all(not {'role','faction','known','token'}.intersection(p) for p in state['players'])
+                role = state['private']['role']
+                if role == 'merlin':
+                    visible = evil - {'mordred'}
+                elif role == 'percival':
+                    visible = {'merlin','morgana'}
+                elif role in evil - {'oberon'}:
+                    visible = evil - {'oberon'}
+                else:
+                    visible = set()
+                known = {pid for pid,r in roles.items() if pid != state['me'] and r in visible}
+                assert set(state['private']['known']) == known
+                card = page.locator('dialog[open] .rt-character')
+                await expect(card).to_be_visible()
+                seats = [str(p['seat']) for p in state['players'] if p['id'] in known]
+                assert await page.locator('[data-known-seat]').evaluate_all(
+                    "els => els.map(e=>e.dataset.knownSeat)") == seats
+                if role in evil and seats and not captured_private:
+                    await capture(page, screenshots, 'v2-private-recognition')
+                    captured_private = True
+                await perform(page,'confirm')
+            assert captured_private
+            state = await phase('initialTeam')
 
-            # Refresh one browser after a simulated disconnection; confirm its seat and role.
-            await pages[1].bring_to_front()
+            captured_clues = False
+            for page, v in zip(pages,own):
+                clues = page.locator('[data-private-clues]')
+                expected = [str(p['seat']) for p in v['players'] if p['id'] in v['private']['known']]
+                if expected:
+                    await expect(clues).to_be_visible()
+                await expect(page.locator('[data-clue-seat]')).to_have_count(len(expected))
+                assert await page.locator('[data-clue-seat]').evaluate_all(
+                    'els=>els.map(e=>e.dataset.clueSeat)') == expected
+                marks = await page.locator('.rt-seat:has([data-private-seat-mark])').evaluate_all(
+                    'els=>els.map(e=>e.dataset.seatNumber)')
+                assert marks == expected
+                if v['private']['faction']=='evil' and expected and not captured_clues:
+                    await capture(page,screenshots,'v2-private-table-clues')
+                    captured_clues = True
+                    await control(page,'toggleClues').click()
+                    await expect(page.locator('[data-clue-seat]')).to_have_count(0)
+                    await control(page,'toggleClues').click()
+                    await expect(page.locator('[data-clue-seat]')).to_have_count(len(expected))
+            assert captured_clues
+
             await profiles[1].set_offline(True)
-            await expect(pages[1].locator('#net-state .reconnect')).to_be_visible()
+            await expect(pages[1].locator('#net-state .reconnect')).to_be_visible(timeout=45000)
             await profiles[1].set_offline(False)
             await pages[1].reload()
             mobile_id = sessions[1]['playerId']
             await expect(pages[1].locator('.rt-seat.own')).to_have_attribute('data-seat-id', mobile_id)
             await control(pages[1], 'showCard').click()
-            card = pages[1].locator('dialog[open] .rt-character img')
-            await expect(card).to_have_attribute('src', re.compile(r'role-' + roles[mobile_id] + r'\.webp$'))
+            await expect(pages[1].locator('dialog[open] .rt-character img')).to_have_attribute(
+                'src', re.compile(r'role-' + roles[mobile_id] + r'\.webp$'))
             await control(pages[1], 'close').click()
-            await set_language(pages[1], 'zh')
-            await set_language(pages[1], 'en')
-            assert await pages[0].locator('html').get_attribute('lang') != await pages[1].locator('html').get_attribute('lang')
+            await set_language(pages[1],'zh')
+            await set_language(pages[1],'en')
             assert await pages[1].evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
             await capture(pages[1], screenshots, 'table-mobile-en')
 
-            for quest in range(1, 4):
-                leader = views[state['leaderId']]
-                members = list(views)[:state['questSizes'][quest - 1]]
-                for member in members:
-                    seat_button = leader.locator(f'button[data-seat-id="{member}"]')
-                    await perform(leader, 'draft', locator=seat_button)
-                state = await perform(leader, 'propose')
-                assert state['phase'] == 'vote'
-                await asyncio.gather(*(perform(page, 'approve', 'vote') for page in pages))
-                for member in members:
-                    state = await perform(views[member], 'playSuccess', 'mission')
-                assert state['results'][-1]['success'] and state['results'][-1]['failCount'] == 0
-            assert state['phase'] == 'assassinate'
+            positional = [p['id'] for p in state['players']]
+            previous_leader = None
+            for attempt, quest in enumerate([1,1,2,3]):
+                state = await phase('initialTeam')
+                assert state['quest'] == quest
+                lead = state['leaderId']
+                if previous_leader:
+                    assert lead == positional[(positional.index(previous_leader)+1)%5]
+                previous_leader = lead
+                leader = views[lead]
+                members = positional[:state['questSizes'][quest-1]]
+                for pid in members:
+                    await perform(leader,'draft',locator=leader.locator(f'button[data-seat-id="{pid}"]'))
+                state = await perform(leader,'initialTeam')
+                assert state['phase'] == 'discussion'
+                offset = positional.index(lead)+1
+                order = positional[offset:] + positional[:offset]
+                assert state['discussion']['order'] == order and order[-1] == lead
+                for page in pages:
+                    await expect(page.locator('[data-current-speaker]')).to_have_attribute('data-current-speaker',order[0])
+                    assert await page.locator('[data-turn-seat]').evaluate_all(
+                        'els=>els.map(e=>Number(e.dataset.turnSeat))') == [positional.index(pid)+1 for pid in order]
+                if attempt == 0:
+                    await capture(pages[0], screenshots, 'v2-speaking-order')
+                for i,pid in enumerate(order[:-1]):
+                    assert state['discussion']['speakerId'] == pid
+                    state = await perform(views[pid],'skipVoiceTurn' if i == 0 else 'endVoiceTurn','endVoiceTurn')
+                assert state['phase'] == 'finalTeam'
+                if attempt == 0:
+                    for pid in [members[-1], positional[-1]]:
+                        await perform(leader,'draft',locator=leader.locator(f'button[data-seat-id="{pid}"]'))
+                    members = members[:-1]+[positional[-1]]
+                state = await perform(leader,'finalTeam')
+                assert state['phase'] == 'vote' and set(state['team']) == set(members)
+                ballot = 'approve' if attempt else 'reject'
+                before = len(state['history'])
+                partial = await perform(pages[0],ballot,'vote')
+                assert len(partial['history']) == before and partial['phase']=='vote'
+                assert not partial.get('reveal') and not partial.get('votes')
+                await asyncio.gather(*(perform(page,ballot,'vote') for page in pages[1:]))
+                state = await phase('voteReveal')
+                vote = state['history'][-1]
+                assert vote['approved'] == bool(attempt) and len(vote['votes']) == 5
+                for page in pages:
+                    await expect(page.locator('dialog[open] [data-vote-seat]')).to_have_count(5)
+                if not attempt:
+                    await pages[0].wait_for_timeout(550)
+                    await capture(pages[0], screenshots, 'v2-vote-reveal')
+                    await control(pages[0],'close').click()
+                    await expect(pages[1].locator('dialog[open] [data-vote-seat]')).to_have_count(5)
+                    continue
+                await phase('mission')
+                for pid in members:
+                    state = await perform(views[pid],'playSuccess','mission')
+                assert state['phase'] == 'missionReveal'
+                result = state['results'][-1]
+                assert result['success'] and result['failCount'] == 0 and 'cards' not in result
+                await expect(pages[0].locator('dialog[open] [data-vote-seat]')).to_have_count(0)
+            state = await phase('assassinate')
 
             assassin = views[next(pid for pid, role in roles.items() if role == 'assassin')]
             target = next(pid for pid, role in roles.items() if role == 'merlin')
@@ -160,7 +263,7 @@ async def run(url, screenshots, executable=None):
                 await expect(control(page, 'ready')).to_be_visible()
                 await control(page, 'leave').click()
                 await perform(page, 'doLeave', 'leave')
-            print('PASS: five browser profiles; desktop/mobile; invite/code; language; reload; concurrent votes; three Quests; assassination; rematch.')
+            print('PASS: five browser profiles; desktop/mobile; invite/code; language; reload; private recognition; clockwise speech with seat changes; rejection/reproposal; four vote reveals; three anonymous Quest reveals; assassination; rematch.')
         finally:
             await browser.close()
 

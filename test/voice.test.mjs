@@ -155,7 +155,11 @@ test('TURN credentials expire, are HMAC-signed per room and seat, and do not exp
 test('server rejects send-capable listener SDP and listener-to-listener links during a speaking turn',async t=>{
   const l=lab(t),seats=await l.room(5);
   const [speaker,listener,other]=seats;
-  await l.stage(seats,'propose',room=>{room.settings.voiceMode='sequential'; room.settings.voiceTurnSeconds=120;});
+  await l.stage(seats,'discussion',room=>{
+    room.settings.voiceMode='sequential'; room.settings.voiceTurnSeconds=120;
+    room.leaderId=seats.at(-1).playerId;room.speakingOrder=seats.map(p=>p.playerId);
+    room.speechIndex=0;room.speechEndsAt=Date.now()+120000;
+  });
   await Promise.all(seats.map(p=>l.voice(p,{},true)));
   const members=await l.voice(listener);
   assert.equal(members.voice.canSend,false);

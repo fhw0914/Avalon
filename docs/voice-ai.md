@@ -13,6 +13,10 @@
 
 Bot seats are labeled and ready automatically. The host can use one difficulty across the table or change individual seats. Optional disconnect takeover uses a Normal bot after the configured grace period. Resume from the same origin and browser with the saved seat token. Accepted choices survive the handover.
 
+**单人练习** 在此浏览器的独立 Worker 中运行，存档放在本机 IndexedDB。打开练习时要先加载网页和引擎文件，之后开始、投票、任务、AI 决策和存档均在设备内完成。刷新仍可恢复同一座位及身份，清除网站数据会删除该设备的练习存档。练习不创建可邀请的房间；与朋友同玩请用“创建房间”。
+
+The solo worker uses the same game transitions, per-seat views and bot strategy as online play. Its save is local to the current browser profile and website origin. The local device owner can inspect their solo save with developer tools. In multiplayer, the authoritative state stays server-side and only a player's filtered view reaches their device. Browser-provided dictation or a remotely supplied speech voice may have its own network requirements after the user opts in.
+
 ## 语音在哪些阶段开放 / When players can talk
 
 | 阶段 / Phase | 权限 / Channel |
@@ -52,7 +56,7 @@ The public deployment uses Cloudflare's free STUN endpoint for address discovery
 
 十人全部加入后，每台设备最多维持九条连接。测试在十个经过认证的座位间投递了 90 个有方向的消息；公开 STUN 只帮助发现连接地址，音频带宽取决于实际连接和设备。服务器按批收发信令，最多每批 36 条、请求体 120 KiB。在数据库适配器测试中，满批投递同时遇到房间更新时，一个请求执行 9 条 SQL，单条最多使用 18 个绑定参数。稳定连接的普通查询执行 4 条 SQL 且不写入。Cloudflare D1 免费版的对应上限是每次 Worker 调用 50 条查询、每条查询 100 个绑定参数。[D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
 
-At a steady 1.5-second foreground voice poll, ten connected browsers make about 24,000 voice requests per hour before game polling, signaling retries or other rooms. This is an estimate from the polling interval. The Workers Free plan includes 100,000 requests per account per day; the D1 Free plan includes 5 million row reads and 100,000 row writes per day. Ten players fit the per-request database limits, but repeated long sessions can exhaust daily quotas. Use the provider dashboard for actual requests, row operations, compute time and storage. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)
+After a bounded negotiation burst, voice clients refresh their 20-second admission lease every eight seconds. Ten settled clients therefore issue about 4,500 voice requests per hour, excluding ordinary game polling, new peers, phase changes and retries. AI read-aloud uses a single completion acknowledgment when needed. No speech progress request is sent per word or second. Solo practice makes no game or voice signaling requests. This is an estimate from the polling interval. The Workers Free plan includes 100,000 requests per account per day; the D1 Free plan includes 5 million row reads and 100,000 row writes per day. Ten players fit the per-request database limits, but repeated long sessions can exhaust daily quotas. Use the provider dashboard for actual requests, row operations, compute time and storage. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)
 
 未续约的成员在 20 秒后从接收者名单消失。信令有效期为 90 秒。活跃房间以有索引的小批清理过期记录；完全停止访问时，过期数据可能留在磁盘，后续清理前也无法通过接口读取。Browser-to-browser media never enters either signaling table. Provider-managed database backups may retain previous table contents under the operator's retention policy.
 

@@ -56,8 +56,13 @@ async function step(title,fn) {
   try { await fn();item.className='pass';item.textContent='PASS · '+title; }
   catch(e){ item.className='fail';item.textContent='FAIL · '+title+' — '+e.message;throw e; }
 }
-async function checkpoint() {
+async function checkpoint(frame,selector) {
   if (!id('pause').checked)return;
+  if(frame){
+    id('seat').value=String(frames.indexOf(frame));
+    id('seat').onchange();
+    if(selector)$(frame,selector)?.scrollIntoView({block:'center'});
+  }
   id('continue').hidden=false;
   await new Promise(resolve=>{id('continue').onclick=resolve;});
   id('continue').hidden=true;id('continue').onclick=null;
@@ -100,13 +105,16 @@ async function run() {
     await Promise.all(frames.map(f=>click(f,action('ready'))));
     await click(host,action('start'));
     await Promise.all(frames.map(async(f,i)=>{
-      await click(f,action('showCard'));
-      const art=await wait(()=>$(f,'.rt-character img'),'Missing role artwork');
+      const art=await wait(()=>$(f,'dialog[open] .rt-character img'),'Missing private role artwork');
       roles[i]=art.src.match(/role-([a-z]+)\.webp$/)?.[1];
       if(!roles[i])throw Error('Missing role card.');
-      await click(f,action('confirm'));
     }));
-    await wait(()=>frames.some(f=>$(f,action('propose'))),'Did not advance to team building.');
+    const evil=frames[roles.indexOf('assassin')];
+    await checkpoint(evil,'dialog[open] .rt-knowledge');
+    await Promise.all(frames.map(f=>click(f,action('confirm'))));
+    await wait(()=>$(evil,'[data-private-clues] [data-clue-seat]'),'Known ally missing from the private board.');
+    await checkpoint(evil,'[data-private-clues]');
+    await wait(()=>frames.some(f=>$(f,action('initialTeam'))),'Did not advance to initial team.');
   });
   await step('Refresh a player, preserve its seat/role, and switch languages in game',async()=>{
     const prev=doc(mobile);
@@ -119,21 +127,32 @@ async function run() {
     if(!doc(host).documentElement.lang.startsWith('zh') || doc(mobile).documentElement.scrollWidth>390)throw Error('Language or phone layout did not remain independent.');
   });
   await checkpoint();
-  for(const [i,size] of [2,3,2].entries()) {
-    await step('Quest '+(i+1)+': leader drafts, all five vote, members play Success',async()=>{
-      // A previous vote can still be visible in a polling frame. The quest marker
-      // and interactive seat buttons identify the current leader and proposal.
-      const leader=await wait(()=>frames.find(f=>$(f,action('propose')) &&
-        doc(f).querySelectorAll('.rt-q.success').length===i && $(f,'button[data-seat-id]')), 'No current leader appeared.');
+  for(const [i,size] of [2,2,3,2].entries()) {
+    await step('Attempt '+(i+1)+': initial team, clockwise discussion, final team and simultaneous votes',async()=>{
+      const leader=await wait(()=>frames.find(f=>$(f,action('initialTeam'))),'Missing current leader.');
       for(const pid of seats.slice(0,size)) {
         const pick='button[data-seat-id="'+pid+'"]';
         await click(leader,pick);
-        await wait(()=>$(leader,pick)?.getAttribute('aria-pressed')==='true','Selected team did not synchronize.');
+        await wait(()=>$(leader,pick)?.getAttribute('aria-pressed')==='true','Team did not synchronize.');
       }
-      await click(leader,action('propose'));
-      await Promise.all(frames.map(f=>click(f,action('approve'))));
+      await click(leader,action('initialTeam'));
+      await wait(()=>$(host,'[data-current-speaker]'),'No speaker appeared.');
+      if(i===0)await checkpoint(host,'[data-speech-order]');
+      while(!frames.some(f=>$(f,action('finalTeam')))){
+        const current=await wait(()=>frames.find(f=>$(f,action('endVoiceTurn'))) ||
+          frames.find(f=>$(f,action('finalTeam'))),'Missing speaker or leader.');
+        if($(current,action('finalTeam')))break;
+        const before=$(current,'[data-current-speaker]')?.dataset.currentSpeaker;
+        await click(current,action('endVoiceTurn'));
+        await wait(()=>!$(current,action('endVoiceTurn')) ||
+          $(current,'[data-current-speaker]')?.dataset.currentSpeaker!==before,'Speaking clock stalled.');
+      }
+      await click(leader,action('finalTeam'));
+      await Promise.all(frames.map(f=>click(f,action(i?'approve':'reject'))));
+      await wait(()=>doc(host).querySelectorAll('dialog[open] [data-vote-seat]').length===5,'Vote did not reveal together.');
+      if(!i){await checkpoint(host,'dialog[open] [data-vote-seat]');return;}
       await Promise.all(frames.slice(0,size).map(f=>click(f,action('playSuccess'))));
-      await wait(()=>doc(host).querySelectorAll('.rt-q.success').length===i+1,'Quest score did not update.');
+      await wait(()=>$(host,'[data-room-phase="missionReveal"]'),'Mission did not reveal.');
     });
   }
   await step('Assassin identifies Merlin and all five clients receive the same ending',async()=>{

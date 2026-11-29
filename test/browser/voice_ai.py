@@ -118,11 +118,19 @@ async def all_success(clients):
     await asyncio.gather(*(p.act('mission',v,success=True) for p in clients if p.pid in v['team']))
 
 
-async def propose(clients):
+async def await_phase(client, phases):
+    phases = {phases} if isinstance(phases, str) else set(phases)
+    async def poll():
+        state = await client.state()
+        return state if state['phase'] in phases else None
+    return await eventual('phase ' + '/'.join(sorted(phases)), poll)
+
+async def submit_team(clients, stage):
     v=await clients[0].state()
     leader=next(p for p in clients if p.pid==v['leaderId'])
     team=[p.pid for p in clients[:v['questSizes'][v['quest']-1]]]
-    await leader.act('propose',v,quest=v['quest'],team=team)
+    assert v['phase']==stage
+    return await leader.act(stage,v,quest=v['quest'],team=team)
 
 
 async def join_voice(p):
@@ -161,7 +169,7 @@ async def tones_match(clients, active, timeout=90):
 
 
 async def mixed(browser,url,n,h):
-    players=await room(browser,url,n,h,botSpeed='fast',botDifficulty='normal',voiceEnabled=False,takeover=False,botSpeech='text')
+    players=await room(browser,url,n,h,botSpeed='fast',botDifficulty='normal',voiceEnabled=False,takeover=False,botSpeech='text',revealSeconds=2,voiceTurnSeconds=10)
     host=players[0]
     # Exercise actual host UI to fill the remaining seats and start with all humans ready.
     await perform(host.page,'fillBots','settings')
@@ -172,7 +180,7 @@ async def mixed(browser,url,n,h):
     match_start=time.monotonic()
     await start_game(players)
     phases=set(); chatter=False
-    deadline=time.monotonic()+220
+    deadline=time.monotonic()+480
     while time.monotonic()<deadline:
         views=await asyncio.gather(*(p.state() for p in players))
         phase=views[0]['phase'];phases.add(phase)
@@ -182,7 +190,7 @@ async def mixed(browser,url,n,h):
         if phase=='ended':
             assert len(views[0]['revealed'])==n
             assert chatter, 'No bot discussion message'
-            assert {'reveal','propose','vote'}<=phases
+            assert {'reveal','initialTeam','discussion','finalTeam','vote','voteReveal'}<=phases
             elapsed=time.monotonic()-match_start
             await release_test_room(players)
             print(f'PASS mixed {h}+{n-h}: winner={views[0]["winner"]}, ending={views[0]["ending"]}, phases={sorted(phases)}, elapsed_s={elapsed:.2f}',flush=True)
@@ -193,15 +201,14 @@ async def mixed(browser,url,n,h):
             # Another authenticated player can advance the phase in parallel.
             try:
                 if phase=='reveal' and not me['confirmed']: await p.act('confirm',state)
-                elif phase=='propose' and p.pid==state['leaderId']:
-                    # A real human normally gives the table time to speak.
-                    # Drive the real scheduler via state reads; do not rush the
-                    # first proposal past every bot's configured thinking delay.
-                    if not chatter:
-                        continue
+                elif phase in ('initialTeam','finalTeam') and p.pid==state['leaderId']:
                     q=state['quest'];size=state['questSizes'][q-1]
                     team=[player['id'] for player in state['players']][:size]
-                    await p.act('propose',state,quest=q,team=team)
+                    await p.act(phase,state,quest=q,team=team)
+                elif phase=='discussion' and state['discussion']['speakerId']==p.pid:
+                    await p.act('endVoiceTurn',state,epoch=state['voice']['epoch'])
+                elif phase in ('discussion','freeDiscussion') and not state['discussion']['speakerId'] and p.pid==state['leaderId']:
+                    await p.act('finishDiscussion',state)
                 elif phase=='vote' and not mine['voted']:await p.act('vote',state,approve=True)
                 elif phase=='mission' and p.pid in state['team'] and not mine['submitted']:await p.act('mission',state,success=True)
                 elif phase=='lady' and state['ladyId']==p.pid:
@@ -269,7 +276,7 @@ async def enable_live(clients, phase, current=None):
 
 
 async def phase_voice(browser,url):
-    clients=await room(browser,url,5,5,lady=True,voiceEnabled=True,voiceMode='sequential',voiceTurnSeconds=180,voiceDuringVote=False)
+    clients=await room(browser,url,5,5,lady=True,voiceEnabled=True,voiceMode='sequential',voiceTurnSeconds=180,voiceDuringVote=False,extraDiscussion=True,revealSeconds=3)
     all_ids={p.pid for p in clients}
     await asyncio.gather(*(join_voice(p) for p in clients))
     await tones_match(clients,all_ids)
@@ -277,45 +284,34 @@ async def phase_voice(browser,url):
     await wait_channels(clients,'off')
     await tones_match(clients,set())
     roles=await reveal(clients)
-    v=await clients[0].state()
-    speaker=next(p for p in clients if p.pid==v['voice']['speakerId'])
-    await enable_live([speaker],'propose',speaker.pid)
-    await tones_match(clients,{speaker.pid},90)
-    await voice_btn(speaker,'endTurn').click()
-    next_id=(await clients[0].state())['voice']['speakerId']
-    if next_id==speaker.pid:
-        async def moved():
-            info=await clients[0].state();return info['voice']['speakerId'] if info['voice']['speakerId']!=speaker.pid else False
-        next_id=await eventual('speaker handoff',moved)
-    await enable_live([next(p for p in clients if p.pid==next_id)],'propose',next_id)
-    await tones_match(clients,{next_id},90)
-    # Finish the speaking roster early using each player's own legal action.
-    async def clear_turns():
-        for _ in range(len(clients)+1):
-            state=await clients[0].state()
-            active=state['voice']['speakerId']
-            if not active:return
-            person=next(c for c in clients if c.pid==active)
-            own=await person.state()
-            await person.act('endVoiceTurn',own,epoch=own['voice']['epoch'])
-        raise AssertionError('Sequential roster did not finish')
     for i in range(3):
-        await clear_turns()
+        await await_phase(clients[0],'initialTeam')
+        v=await submit_team(clients,'initialTeam')
+        order=v['discussion']['order']
+        for turn,pid in enumerate(order[:-1]):
+            assert v['phase']=='discussion' and v['discussion']['speakerId']==pid
+            person=next(p for p in clients if p.pid==pid)
+            if i==0 and turn<2:
+                await enable_live([person],'discussion',pid)
+                await tones_match(clients,{pid})
+            v=await person.act('endVoiceTurn',v,epoch=v['voice']['epoch'])
+        assert v['phase']=='freeDiscussion'
         if i==0:
-            for p in clients:
-                await expect(p.page.locator('.voice-current-turn')).to_have_count(0)
-            await enable_live(clients,'propose')
+            await enable_live(clients,'freeDiscussion')
             await tones_match(clients,all_ids)
-        await propose(clients)
+        leader=next(p for p in clients if p.pid==v['leaderId'])
+        await leader.act('finishDiscussion',v)
+        await submit_team(clients,'finalTeam')
         if i==0:
             await wait_channels(clients,'off')
             await tones_match(clients,set())
         await approve(clients)
+        await await_phase(clients[0],'mission')
         if i==0:
             await wait_channels(clients,'off')
             await tones_match(clients,set())
         await all_success(clients)
-        v=await clients[0].state()
+        v=await await_phase(clients[0],{'initialTeam','lady','assassinate'})
         if v['phase']=='lady':
             await wait_channels(clients,'off')
             await tones_match(clients,set())

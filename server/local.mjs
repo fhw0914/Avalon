@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const mime = {
   '.html':'text/html; charset=utf-8', '.js':'text/javascript; charset=utf-8',
   '.mjs':'text/javascript; charset=utf-8', '.css':'text/css; charset=utf-8',
-  '.json':'application/json', '.webp':'image/webp', '.jpg':'image/jpeg',
+  '.json':'application/json', '.gz':'application/gzip', '.wasm':'application/wasm', '.txt':'text/plain; charset=utf-8', '.webp':'image/webp', '.jpg':'image/jpeg',
   '.jpeg':'image/jpeg', '.png':'image/png', '.svg':'image/svg+xml',
   '.woff2':'font/woff2', '.woff':'font/woff', '.ico':'image/x-icon',
   '.pdf':'application/pdf', '.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document'

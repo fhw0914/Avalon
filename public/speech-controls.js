@@ -1,0 +1,85 @@
+const rows={
+  title:['AI 发言','AI voices'], enable:['开启 AI 声音','Enable AI voices'],disable:['关闭 AI 声音','Disable AI voices'],
+  test:['试听','Test audio'],pause:['暂停','Pause'],resume:['继续','Resume'],skip:['跳过','Skip'],replay:['重听上一条','Replay last'],
+  ready:['已开启自动朗读','Automatic speech is on'],locked:['开启后会自动朗读接下来的 AI 发言。','Enable once to hear upcoming AI turns automatically.'],
+  mutedRoom:['房主已选择仅文字发言。','The host selected text-only AI turns.'],
+  loading:['正在准备声音','Preparing speech'],speaking:['正在发言','Speaking'],paused:['已暂停','Paused'],
+  replaying:['本机重听','Local replay'],testing:['试听语音','Audio test'],mix:['各座位音量','Seat volumes'],
+  muted:['恢复','Unmute'],mute:['静音','Mute'],unavailable:['此浏览器无法播放 AI 语音。字幕仍可阅读。','This browser cannot play AI speech. Subtitles remain available.'],
+  failed:['语音未能播放。可试听后重试，文字仍保留在聊天中。','Audio could not play. Try the test again. The text is available in chat.'],
+  local:['本机合成','On-device voice'],seat:['号','Seat'],volume:['音量','Volume'],
+  privacy:['AI 发言在本机合成。开启朗读不会打开麦克风。','AI speech is synthesized on this device. Enabling it keeps your microphone off.'],
+};
+const panels=new WeakMap();
+function node(tag,cls){const n=document.createElement(tag);n.className=cls;return n;}
+function build(speech){
+  const p={};p.root=node('section','av-speech-panel');
+  p.head=node('header','av-speech-head');p.root.append(p.head);
+  p.title=node('h3','');p.status=node('span','av-speech-status');p.head.append(p.title,p.status);
+  p.sub=node('p','av-speech-subtitle');p.sub.dataset.aiSubtitle='';p.root.append(p.sub);
+  p.line=node('div','av-speech-buttons');p.root.append(p.line);
+  const acts={enable:()=>speech.enable(true),disable:()=>speech.enable(false),test:()=>speech.testAudio(),
+    pause:()=>speech.pause(),resume:()=>speech.resume(),skip:()=>speech.skip(),replay:()=>speech.replay()};
+  for(const key of Object.keys(acts)){
+    const b=p[key]=node('button','av-speech-button');b.type='button';b.dataset.aiAudio=key;
+    b.addEventListener('click',()=>Promise.resolve(acts[key]()).catch(()=>{}));p.line.append(b);
+  }
+  p.details=node('details','av-speech-mix');p.root.append(p.details);
+  p.mix=node('summary','');p.details.append(p.mix);
+  p.seats=node('div','av-speech-mix-seats');p.details.append(p.seats);
+  p.help=node('small','av-speech-help');p.details.append(p.help);
+  p.error=node('p','av-speech-error');p.error.setAttribute('role','status');p.root.append(p.error);
+  p.seatNodes=new Map();return p;
+}
+function mixer(p,speech,players,lang,t){
+  p.details.hidden=!players.length;
+  for(const [id,m] of p.seatNodes)if(!players.some(x=>x.id===id)){m.row.remove();p.seatNodes.delete(id);}
+  for(const player of players){
+    let m=p.seatNodes.get(player.id);
+    if(!m){
+      m={row:node('div','av-speech-mix-row'),name:node('span',''),range:node('input',''),mute:node('button','av-speech-button')};
+      m.range.type='range';m.range.min=0;m.range.max=100;m.range.step=1;m.range.dataset.aiVolume=player.id;
+      m.mute.type='button';m.mute.dataset.aiMute=player.id;
+      m.row.append(m.name,m.range,m.mute);p.seats.append(m.row);p.seatNodes.set(player.id,m);
+      m.range.addEventListener('input',()=>speech.setVolume(player.id,m.range.valueAsNumber/100));
+      m.mute.addEventListener('click',()=>{
+        const wasMuted=speech.isMuted(player.id);
+        if(wasMuted&&speech.volume(player.id)===0)speech.setVolume(player.id,.8);
+        speech.setMuted(player.id,!wasMuted);
+      });
+    }
+    const name=(lang==='en'?t('seat')+' '+player.seat:player.seat+t('seat'))+' · '+player.name;
+    m.name.textContent=name;m.range.value=String(Math.round(speech.volume(player.id)*100));
+    m.range.setAttribute('aria-label',name+' · '+t('volume'));
+    const isMuted=speech.isMuted(player.id);m.mute.textContent=t(isMuted?'muted':'mute');
+    m.mute.setAttribute('aria-pressed',String(!!isMuted));m.mute.setAttribute('aria-label',name+' · '+m.mute.textContent);
+  }
+}
+export function mountSpeechControls(host,speech,view,lang){
+  if(!host||!speech||!view)return;
+  const t=k=>rows[k][lang==='en'?1:0];
+  let p=panels.get(speech);if(!p){p=build(speech);panels.set(speech,p);}
+  if(p.root.parentNode!==host)host.replaceChildren(p.root);
+  const st=speech.status,allowed=view.settings.botSpeech!=='text',supported=speech.supportsRead,busy=st.phase!=='idle';
+  const bots=view.players.filter(x=>x.isBot||x.botControlled);
+  p.title.textContent=t('title');p.mix.textContent=t('mix');p.help.textContent=t('privacy');
+  const speaker=view.players.find(x=>x.id===st.id);
+  const identity=speaker?(lang==='en'?t('seat')+' '+speaker.seat:speaker.seat+t('seat'))+' · '+speaker.name:'';
+  const status=!supported?'unavailable':busy?st.phase:!allowed?'mutedRoom':st.enabled?'ready':'locked';
+  p.status.textContent=(identity&&busy?identity+' · ':'')+(st.kind==='test'?t('testing')+' · ':st.kind==='replay'?t('replaying')+' · ':'')+t(status);
+  p.sub.textContent=st.subtitle;p.sub.hidden=!st.subtitle;p.sub.lang=lang==='en'?'en':'zh-CN';
+  p.error.hidden=st.notice!=='failed';p.error.textContent=p.error.hidden?'':t('failed');
+  p.root.dataset.aiEnabled=String(st.enabled);p.root.dataset.aiPhase=st.phase;
+  p.root.dataset.aiMessage=st.messageId||'';p.root.dataset.aiPlaying=st.phase==='speaking'?(st.id||''):'';
+  p.root.dataset.aiBackend=st.backend||'';
+  for(const key of ['enable','disable','test','pause','resume','skip','replay'])p[key].textContent=t(key);
+  p.enable.hidden=!allowed||st.enabled;p.enable.disabled=!supported||st.busy;
+  p.disable.hidden=!st.enabled;p.disable.disabled=st.busy;
+  p.test.disabled=busy||!supported||speech.listening;
+  p.pause.hidden=st.phase==='paused'||!busy;p.resume.hidden=st.phase!=='paused';p.skip.hidden=!busy;
+  p.replay.hidden=!st.canReplay||!st.enabled;p.replay.disabled=busy||speech.listening;
+  mixer(p,speech,bots,lang,t);
+  for(const avatar of host.closest('.rt-shell')?.querySelectorAll('[data-seat-id]')||[]){
+    avatar.classList.toggle('ai-speech-active',st.phase==='speaking'&&avatar.dataset.seatId===st.id);
+  }
+}

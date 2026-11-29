@@ -1,7 +1,7 @@
 name: Voice and AI acceptance
 on:
   push:
-    branches: [main, feature/voice-and-ai]
+    branches: [main, feature/voice-and-ai, feature/immersive-gameplay-v2]
   workflow_run:
     workflows: ['Publish Pages and verify live game']
     branches: [gh-pages]
@@ -29,6 +29,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Prepare offline speech engine
+        run: npm ci --ignore-scripts --no-audit --no-fund && node scripts/prepare-speech.mjs
       - run: npm test
       - run: node scripts/simulation/run.mjs 2 "$RUNNER_TEMP/simulation"
       - uses: actions/upload-artifact@v4
@@ -43,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [mixed-five, mixed-ten, voice-ten, voice-phases, permission, native-capture]
+        suite: [mixed-five, mixed-ten, voice-ten, voice-phases, permission, native-capture, practice, speech-en, speech-zh]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,6 +53,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Prepare offline speech engine
+        run: npm ci --ignore-scripts --no-audit --no-fund && node scripts/prepare-speech.mjs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -75,14 +79,20 @@ jobs:
             *) exit 2 ;;
           esac
           curl --retry 12 --retry-delay 1 --retry-connrefused --fail --silent "$GAME_URL" -o /dev/null
-          if [[ "$SUITE" == voice-* || "$SUITE" == native-capture ]]; then
+          if [[ "$SUITE" == voice-* || "$SUITE" == native-capture || "$SUITE" == speech-* ]]; then
             sudo apt-get -qq install -y pulseaudio pulseaudio-utils > /dev/null
             export XDG_RUNTIME_DIR="$RUNNER_TEMP/avalon-audio"
             mkdir -p -m 700 "$XDG_RUNTIME_DIR"
             pulseaudio --start --exit-idle-time=-1
             pactl load-module module-null-sink sink_name=avalon_ci > /dev/null
             pactl set-default-sink avalon_ci
-            xvfb-run -a python test/browser/voice_ai.py "$SUITE" "$GAME_URL"
+            if [[ "$SUITE" == speech-* ]]; then
+              xvfb-run -a python test/browser/narration.py "$GAME_URL" "${SUITE#speech-}"
+            else
+              xvfb-run -a python test/browser/voice_ai.py "$SUITE" "$GAME_URL"
+            fi
+          elif [[ "$SUITE" == practice ]]; then
+            python test/browser/practice.py "$GAME_URL"
           else
             python test/browser/voice_ai.py "$SUITE" "$GAME_URL"
           fi
@@ -98,6 +108,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Prepare offline speech engine
+        run: npm ci --ignore-scripts --no-audit --no-fund && node scripts/prepare-speech.mjs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
