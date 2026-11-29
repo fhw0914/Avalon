@@ -6,6 +6,7 @@ const strings = {
   micOn: ['打开麦克风', 'Enable mic'], micOff: ['关闭麦克风', 'Mute mic'],
   soundOn: ['打开扬声器', 'Unmute sound'], soundOff: ['静音扬声器', 'Mute sound'],
   speaker: ['扬声器', 'Sound'], listening: ['收听中', 'Listening'], live: ['麦克风已开', 'Mic live'],
+  inputUnknown:['麦克风状态未知','Mic state unknown'],inputSilent:['麦克风关闭','Mic off'],inputLive:['麦克风开启','Mic on'],inputDetected:['检测到发言','Speech detected'],
   optional: ['尚未加入', 'Not joined'], ready: ['已连接', 'Connected'], peers: ['连接人数', 'Connected players'],
   network: ['正在重新连接语音，麦克风已关闭。', 'Reconnecting to voice. Your microphone is off.'],
   waiting: ['等待其他玩家加入语音', 'Waiting for another voice participant'],
@@ -62,7 +63,9 @@ function label(button,text){button.lastElementChild.textContent=text;}
 function closeNode(n){try{n?.disconnect();}catch{/* already disconnected */}}
 function fresh(policy){return Boolean(policy?.epoch&&policy.channel!=='off');}
 function speakerAllowed(policy,id){return fresh(policy)&&(!policy.speakerId||policy.speakerId===id)&&(!policy.endsAt||Date.now()<policy.endsAt);}
-const leaseMs=6500;
+// The server grants a 20-second lease; silence media before that grant can expire.
+const leaseMs=16000;
+const settledSignalMs=8000;
 let current=null;
 
 export function disconnectVoice() {
@@ -347,6 +350,7 @@ class VoiceRoom {
     try{
       const response=await this.post({join:this.needJoin,config:this.needJoin,after:this.cursor,signals:batch});
       if(current!==this||generation!==this.generation||response.voice?.epoch!==this.epoch)return;
+      if (this.needJoin) this.negotiateUntil=Date.now()+6500;
       this.lastSync=Date.now();this.needJoin=false;this.networkLost=false;this.policy=response.voice;
       if(response.iceServers)this.iceServers=response.iceServers;
       const keys=new Set(batch.map(m=>m.key));this.outbox=this.outbox.filter(m=>!keys.has(m.key));
@@ -360,7 +364,11 @@ class VoiceRoom {
         if(peer?.clientId===message.fromClient)await this.receive(peer,message);
         this.cursor=Math.max(this.cursor,message.id);
       }
-      pause=this.outbox.length?35:[...this.peers.values()].some(p=>p.pc.connectionState!=='connected')?650:1500;
+      // Audio itself is peer-to-peer. Only bounded setup bursts need quick signaling;
+      // a settled table renews its lease, independent of AI speech and microphone activity.
+      const negotiating=Date.now()<this.negotiateUntil &&
+        (!this.peers.size || [...this.peers.values()].some(p=>p.pc.connectionState!=='connected'));
+      pause=this.outbox.length ? 50 : negotiating ? 900 : settledSignalMs;
     }catch(e){
       if(generation!==this.generation)return;
       if(e.message==='ACCESS'){
@@ -381,6 +389,7 @@ class VoiceRoom {
     this.schedule(30);
   }
   addPeer(member){
+    this.negotiateUntil=Date.now()+10000;
     const pc=new RTCPeerConnection({iceServers:this.iceServers,bundlePolicy:'max-bundle'});
     const peer={...member,pc,queue:[],restartCount:0,offerer:this.me<member.id};
     this.peers.set(member.id,peer);
@@ -481,6 +490,14 @@ class VoiceRoom {
     const table=this.panel.closest('.rt-shell');
     if(table)for(const seat of table.querySelectorAll('[data-seat-id]')){
       const id=seat.dataset.seatId,active=(levels.get(id)||0)>0.075;
+      const info=seat.querySelector('[data-seat-mic]');
+      if(info){
+        const status=id===this.me?(this.input&&!this.testing&&this.allowed()?'inputLive':'inputSilent'):
+          active?'inputDetected':this.policy?.channel==='off'?'blocked':'inputUnknown';
+        const value=this.t(status);
+        if(info.textContent!==value)info.textContent=value;
+        info.title=value;
+      }
       seat.classList.toggle('voice-speaking',active);
       seat.classList.toggle('voice-current-turn',this.policy?.speakerId===id);
       seat.style.setProperty('--voice-strength',Math.round((levels.get(id)||0)*6)+'px');
@@ -515,7 +532,7 @@ class VoiceRoom {
     const live=!!(this.input&&!this.testing);
     label(this.micBtn,t(live?'micOff':'micOn'));this.micBtn.hidden=!this.joined;
     this.micBtn.disabled=!this.allowed()||this.busyMic;this.micBtn.setAttribute('aria-pressed',String(live));
-    label(this.speakerBtn,t(this.speakerMuted?'soundOn':'soundOff'));this.speakerBtn.hidden=!this.joined;
+    label(this.speakerBtn,t(this.speakerMuted?'soundOn':'soundOff'));this.speakerBtn.hidden=!this.joined&&!this.speakerMuted;
     this.speakerBtn.setAttribute('aria-pressed',String(this.speakerMuted));
     label(this.endBtn,t('finished'));this.endBtn.hidden=!this.policy?.speakerId||this.policy.speakerId!==this.me;
     label(this.exitBtn,t('leave'));this.exitBtn.hidden=!this.joined;

@@ -1,4 +1,6 @@
 const copy = {
+  practice:['单人练习','Solo practice'],practiceResume:['继续单人练习','Resume solo practice'],
+  practiceHint:['选择人数，空位由 AI 补齐。进度保存在这台设备上。','Choose a table size. Bots fill the remaining seats, and this device saves your game.'],
   lobby:['游戏大厅','Game lobby'], archive:['角色图鉴','Role archive'], guide:['规则手册','Rulebook'], navigation:['主导航','Main navigation'],
   full:['进入全屏','Enter fullscreen'], exitFull:['退出全屏','Exit fullscreen'], fullFail:['此浏览器暂时无法切换全屏。','Fullscreen is unavailable in this browser.'],
   lang:['简体中文','English'], title:['阿瓦隆','Avalon'], description:['与好友同聚圆桌，在忠诚与背叛之间辨明真相。','Gather at the Round Table for a game of hidden loyalties and betrayal.'],
