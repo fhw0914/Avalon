@@ -8,7 +8,7 @@ New rooms expose `flowVersion:2`. Tables already playing on the previous protoco
 
 | Phase | Authorized action and transition |
 | --- | --- |
-| lobby | `moveSeat {target,seat}` swaps with the destination or fills an empty seat. `shuffleSeats` randomly seats the current roster. Both are host-only and clear human readiness. Empty positions are the missing integers in 1 through capacity. |
+| lobby | Each human can choose an open chair, exchange with an AI, or request another human’s consent. The host can place AI players, change capacity and propose a random seating arrangement. See Lobby seating below. |
 | reveal | A player's own projection includes their role, faction, known seat IDs and clue type. Every seat sends `confirm` before the first initial team. |
 | initialTeam | The leader can `draft {quest,team}`, explain the proposal, then submit `initialTeam {quest,team}`. Submission requires exactly the Quest's team size. |
 | discussion | Default sequential play starts clockwise after this proposal's leader. Each nonleader uses `endVoiceTurn {epoch}`, or the turn expires. In free mode, the leader uses `finishDiscussion`. |
@@ -28,6 +28,23 @@ Phase-sensitive actions carry the current opaque `phaseId`. Speaking turns also 
 - Each human registers automatic narration via `setPlayback {enabled:boolean}`. The projection echoes `private.playbackEnabled`. During a bot line, authorized listeners receive `playback:{messageId,speakerId,channel,needsAck,endsAt}`; other channels do not receive the gate. An enrolled listener sends `playbackAck {phaseId,messageId}` on completion, skip, or an explicit failure. Each listener releases only their own seat. Live unfinished audio holds a sequential turn or stage even after the display timer expires. Stale sessions cease holding at the presence timeout. A 120-second upper bound covers stalled audio clients. Explicitly disabling playback removes only that listener's pending wait.
 - Public chat may carry `seat`, `phaseId`, `attemptId`, and a bot's `replyTo` referencing a human message. Evil assassination chat and narration are independently filtered before transport and before a bot receives its observation.
 - The Worker or practice runtime calls `advanceBots(room,now)` on its normal state refresh. This also advances pure-human speaker and result timers. `advanceClock(room,now)` is the synchronous authority for persisted time transitions. Server callers persist changes under the same room revision as other actions.
+
+## Lobby seating
+
+Seating actions carry the current lobby `phaseId`. Seat numbers run from 1 through `settings.capacity`. The server initially assigns an available chair. Human readiness resets after a completed move or shuffle. Starting the game closes every proposal and locks the numbered seats until the next lobby.
+
+| Action | Server behavior |
+| --- | --- |
+| `takeSeat {seat,occupant}` | A human moves themself into an empty seat (`occupant:null`) or exchanges with the named AI at that seat. A changed destination returns `SEAT_CHANGED`. |
+| `requestSeatSwap {target,seat}` | Ask the named human at that seat to exchange chairs. Each person may participate in one active request. Disjoint pairs may negotiate concurrently. |
+| `moveSeat {target,seat,occupant}` | The host moves the named AI into an empty chair or exchanges two AI positions. |
+| `shuffleSeats` | The host proposes a random arrangement to every human. The host consents by initiating. The final approval assigns positions across all chairs, including vacant ones. A solo human with AI gets an immediate shuffle. |
+| `respondSeatRequest {id,accept}` | A requested participant can approve or decline. Any decline closes the proposal. |
+| `cancelSeatRequest {id}` | The initiator can withdraw their active proposal. |
+
+A participant sees `private.seatRequest` as `{id,kind,from,to,fromSeat,toSeat,accepted,required,expiresAt}`. The kind is `swap` or `shuffle`. Both destination fields are null for a shuffle. Accepted and required contain human IDs. This value is null for all other viewers and after 45 seconds. A reconnect restores a still-valid request. Approval revalidates the authenticated participant and the same proposal ID. Public events and records contain no pending request data.
+
+A move by either participant, their departure, a resize or a deal closes their pending swap. Any roster or chair change closes a pending shuffle. Shrinking preserves the chairs of other humans. If one sits outside the proposed capacity they can first move to an available lower chair. The resizing host and AI may be seated in remaining lower chairs. A capacity-only reduction trims excess AI as needed. An explicit impossible roster size returns `INVALID_CONFIG`. Concurrent actions retry against the latest persisted room revision. An outdated seat, conflicting request or closed proposal returns HTTP 409 with `SEAT_CHANGED`, `SEAT_PENDING` or `SEAT_EXPIRED`, respectively.
 
 ## Engine adapter
 - `createRoom(code, playerId, nickname, options = {}, now = Date.now()) => room`

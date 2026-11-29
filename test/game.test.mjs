@@ -316,10 +316,10 @@ test('independent rooms, own-only member view, chat rate and input limits and st
   const r=begin(5), other=begin(6);
   rejected('ACCESS', () => viewRoom(r,'p6',now));
   rejected('ACCESS', () => act(r,'p6','chat',{text:'hello'}));
-  act(r,'p1','chat',{text:'Hello, round table'});
+  act(r,r.leaderId,'chat',{text:'Hello, round table'});
   assert.equal(viewRoom(r,'p2',now).chat.at(-1).text,'Hello, round table');
   assert.notEqual(viewRoom(other,'p1',now).chat.at(-1).text,'Hello, round table');
-  rejected('CHAT_TOO_FAST', () => act(r,'p1','chat',{text:'Again'}));
+  rejected('CHAT_TOO_FAST', () => act(r,r.leaderId,'chat',{text:'Again'}));
   rejected('BAD_INPUT', () => act(r,'p2','chat',{text:'  '}));
   rejected('BAD_INPUT', () => act(r,'p2','chat',{text:'x'.repeat(501)}));
   rejected('BAD_INPUT', () => act(r,'p2','invalid'));

@@ -82,9 +82,8 @@ test('every rejected attempt and resolved Quest rotates leadership and regenerat
     const v=viewRoom(r,'h1',clock),oldLeader=r.leaderId,order=v.discussion.order;
     initial(r,clock);
     for(let i=0;i<5;i++) pass(r,clock);
-    assert.equal(r.phase,'freeDiscussion');
-    rejects('NOT_LEADER',()=>cmd(r,order[0],'finishDiscussion',{},clock));
-    cmd(r,oldLeader,'finishDiscussion',{},clock);
+    assert.equal(r.phase,'finalTeam');
+    rejects('WRONG_PHASE',()=>cmd(r,oldLeader,'finishDiscussion',{},clock));
     const swapped=ids(r).slice(-2);
     cmd(r,oldLeader,'finalTeam',{quest:1,team:swapped},clock);
     for(const p of r.players.slice(0,-1)) cmd(r,p.id,'vote',{approve:attempt===3},clock);
@@ -128,17 +127,17 @@ test('every rejected attempt and resolved Quest rotates leadership and regenerat
   assert.equal(r.leaderId,reveal.nextLeaderId);
 });
 
-test('free mode has distinct initial discussion and locked final proposal; its reveal duration is configurable',()=>{
+test('deprecated free mode still runs initial, clockwise and locked final proposal stages with configurable reveals',()=>{
   const r=setup(5,{voiceMode:'free',revealSeconds:3,targeting:true});
   start(r);
   const leader=r.leaderId;
   cmd(r,leader,'initialTeam',{quest:3,team:team(r)});
   assert.equal(r.phase,'discussion');
-  assert.equal(viewRoom(r,'h2',T).discussion.speakerId,null);
+  assert.equal(viewRoom(r,'h2',T).discussion.speakerId,r.speakingOrder[0]);
   rejects('WRONG_PHASE',()=>cmd(r,leader,'finalTeam',{quest:3,team:team(r)}));
-  rejects('NOT_LEADER',()=>cmd(r,'h2','finishDiscussion'));
+  rejects('WRONG_PHASE',()=>cmd(r,'h2','finishDiscussion'));
   rejects('WRONG_PHASE',()=>cmd(r,leader,'draft',{quest:3,team:team(r)}));
-  cmd(r,leader,'finishDiscussion');
+  while(r.phase==='discussion') pass(r,T);
   rejects('ILLEGAL_QUEST',()=>cmd(r,leader,'finalTeam',{quest:1,team:team(r)}));
   cmd(r,leader,'finalTeam',{quest:3,team:team(r)});
   for(const id of ids(r)) cmd(r,id,'vote',{approve:true});
@@ -148,14 +147,19 @@ test('free mode has distinct initial discussion and locked final proposal; its r
 test('lobby gaps, swaps, shuffle and shrinking capacity respect stable seat numbers and prevent midgame moves',()=>{
   const r=createRoom('645109','host','Host',{capacity:8},T);
   joinRoom(r,'bob','Bob',T);
-  cmd(r,'host','moveSeat',{target:'bob',seat:8});
+  cmd(r,'bob','takeSeat',{seat:8,occupant:null});
   joinRoom(r,'ann','Ann',T);
   assert.deepEqual(viewRoom(r,'host',T).players.map(p=>[p.id,p.seat]),[['host',1],['ann',2],['bob',8]]);
-  cmd(r,'host','moveSeat',{target:'ann',seat:1});
+  cmd(r,'ann','requestSeatSwap',{target:'host',seat:1});
+  cmd(r,'host','respondSeatRequest',{id:viewRoom(r,'host',T).private.seatRequest.id,accept:true});
   assert.deepEqual(viewRoom(r,'bob',T).players.map(p=>[p.id,p.seat]),[['ann',1],['host',2],['bob',8]]);
   rejects('HOST_ONLY',()=>cmd(r,'bob','moveSeat',{target:'host',seat:4}));
+  rejects('SEAT_CHANGED',()=>cmd(r,'host','settings',{settings:{capacity:5}}));
+  cmd(r,'bob','takeSeat',{seat:4,occupant:null});
   cmd(r,'host','settings',{settings:{capacity:5,botCount:2,takeover:true,takeoverSeconds:15}});
   cmd(r,'host','shuffleSeats');
+  const shuffle=viewRoom(r,'bob',T).private.seatRequest.id;
+  for(const id of ['ann','bob']) cmd(r,id,'respondSeatRequest',{id:shuffle,accept:true});
   const seats=Object.fromEntries(viewRoom(r,'bob',T).players.map(p=>[p.id,p.seat]));
   assert.deepEqual(Object.values(seats).sort((a,b)=>a-b),[1,2,3,4,5]);
   start(r);

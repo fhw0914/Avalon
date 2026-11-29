@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from playwright.async_api import async_playwright, expect
+from v4_board import capture_sizes, own_label, visible_workspace
 from round_checks import board_geometry, check_records, lamp, private_card, records_tab, scene_performance, screenshot
 
 
@@ -127,7 +128,7 @@ async def run(url, screenshots, executable=None):
                     print(f'Independent scene measurement failed: {type(failure).__name__}: {failure}',flush=True)
             await board_geometry(pages[0],5)
             await board_geometry(pages[1],5)
-            await screenshot(pages[0],screenshots,'v3-hall-desktop')
+            await screenshot(pages[0],screenshots,'v4-hall-desktop')
             await screenshot(pages[0],screenshots,'v3-table-plaques',pages[0].locator('.rt-table-panel'))
             await screenshot(pages[1],screenshots,'v3-table-mobile',pages[1].locator('.rt-table-panel'))
             lobby_lamp=await lamp(pages[0])
@@ -140,9 +141,14 @@ async def run(url, screenshots, executable=None):
                 await asyncio.sleep(.5)
             await expect(pages[0].locator('.rt-chat-line p').last).to_have_text(messages[-1])
             await records_tab(pages[0],'overview')
+            await control(pages[0],'roomMenu').click()
             await expect(control(pages[0],'invite')).to_be_enabled()
+            await control(pages[0],'close').click()
             await control(pages[0],'settings').click()
             await expect(control(pages[0],'saveSettings')).to_be_enabled()
+            await pages[0].locator('[data-settings-tab="voiceRoom"]').click()
+            await expect(pages[0].locator('[data-room-input="voiceEnabled"]')).to_be_checked()
+            await screenshot(pages[0],screenshots,'v4-voice-settings',pages[0].locator('dialog[open]'))
             await control(pages[0],'close').click()
 
             await asyncio.gather(*(perform(page, 'ready') for page in pages))
@@ -166,6 +172,7 @@ async def run(url, screenshots, executable=None):
             captured_clues = False
             for page, v in zip(pages,own):
                 await expect(page.locator('.rt-shell')).to_have_attribute('data-room-phase','initialTeam')
+                await own_label(page,v)
                 clues = page.locator('[data-private-clues]')
                 expected = [str(p['seat']) for p in v['players'] if p['id'] in v['private']['known']]
                 if expected:
@@ -195,6 +202,11 @@ async def run(url, screenshots, executable=None):
                     await control(page,'toggleClues').click()
                     await expect(page.locator('[data-clue-seat]')).to_have_count(len(expected))
             assert captured_clues
+            await capture_sizes(pages[0],screenshots)
+            await visible_workspace(pages[1])
+            await screenshot(pages[1],screenshots,'v4-screen-mobile')
+            await screenshot(pages[0],screenshots,'v4-own-role',pages[0].locator('.rt-seat.own'))
+            await screenshot(pages[0],screenshots,'v4-voice-bar',pages[0].locator('.v4-dock'))
 
             await profiles[1].set_offline(True)
             await expect(pages[1].locator('#net-state .reconnect')).to_be_visible(timeout=45000)
@@ -233,16 +245,21 @@ async def run(url, screenshots, executable=None):
                 order = positional[offset:] + positional[:offset]
                 assert state['discussion']['order'] == order and order[-1] == lead
                 for page in pages:
-                    await expect(page.locator('[data-current-speaker]')).to_have_attribute('data-current-speaker',order[0])
-                    assert await page.locator('[data-turn-seat]').evaluate_all(
-                        'els=>els.map(e=>Number(e.dataset.turnSeat))') == [positional.index(pid)+1 for pid in order]
+                    current=page.locator('.rt-seat.turn-current[data-current-speaker]')
+                    await expect(current).to_have_attribute('data-current-speaker',order[0])
+                    await expect(page.locator('.rt-seat-plaque.turn-current')).to_have_count(1)
+                    await expect(page.locator('[data-speech-order],[data-turn-seat],[data-next-speaker]')).to_have_count(0)
                 if attempt == 0:
-                    await capture(pages[0], screenshots, 'v2-speaking-order')
-                for i,pid in enumerate(order[:-1]):
+                    await screenshot(views[order[0]],screenshots,'v4-speaking-order')
+                for pid in order[:-1]:
                     assert state['discussion']['speakerId'] == pid
-                    state = await perform(views[pid],'skipVoiceTurn' if i == 0 else 'endVoiceTurn','endVoiceTurn')
+                    actor=views[pid]
+                    await expect(actor.locator('.rt-seat.turn-current')).to_have_attribute('data-seat-id',pid)
+                    await expect(actor.locator('[data-room-action="endVoiceTurn"]:visible')).to_have_count(1)
+                    state = await perform(actor,'endVoiceTurn')
                 assert state['phase'] == 'finalTeam'
                 if attempt == 0:
+                    await screenshot(leader,screenshots,'v4-final-team')
                     for pid in [members[-1], positional[-1]]:
                         await perform(leader,'draft',locator=leader.locator(f'button[data-draft-seat="{pid}"]'))
                     members = members[:-1]+[positional[-1]]
@@ -284,10 +301,14 @@ async def run(url, screenshots, executable=None):
             assert len(set(await asyncio.gather(*(lamp(page) for page in regular))))==1, 'Identical public phases must have identical lighting'
             await pages[0].evaluate('window.scrollTo({top:0,behavior:"instant"})')
             await screenshot(pages[0],screenshots,'v3-phase-lighting')
+            for page in pages:
+                showdown=page.locator('dialog[open][data-modal="showdown"]')
+                if await showdown.is_visible():await control(page,'close').click()
             await check_records(pages[0],pages[1],state,screenshots)
 
             assassin = views[next(pid for pid, role in roles.items() if role == 'assassin')]
             target = next(pid for pid, role in roles.items() if role == 'merlin')
+            await control(assassin,'viewShowdown').click()
             await assassin.locator('[data-room-input="target"]').select_option(target)
             await control(assassin, 'strike').click()
             state = await perform(assassin, 'doStrike', 'assassinate')
@@ -302,9 +323,10 @@ async def run(url, screenshots, executable=None):
             # departure removes the room from the database.
             for page in reversed(pages):
                 await expect(control(page, 'ready')).to_be_visible()
+                await control(page, 'roomMenu').click()
                 await control(page, 'leave').click()
                 await perform(page, 'doLeave', 'leave')
-            print('PASS: V3 independently scrolling desktop rail, mobile records drawer, correct public ballots and anonymous quest records, hall lighting; five browser profiles; desktop/mobile; invite/code; language; reload; private recognition; clockwise speech with seat changes; rejection/reproposal; five vote reveals; four anonymous Quest reveals (three successes and one sabotage); assassination; rematch.')
+            print('PASS: V4 single-screen board and dock, independently scrolling desktop rail, mobile records drawer, correct public ballots and anonymous quest records, hall lighting; five browser profiles; desktop/mobile; invite/code; language; reload; private recognition; clockwise speech with seat changes; rejection/reproposal; five vote reveals; four anonymous Quest reveals (three successes and one sabotage); assassination; rematch.')
         finally:
             await browser.close()
     if performance_errors:raise ExceptionGroup('Scene measurement',performance_errors)

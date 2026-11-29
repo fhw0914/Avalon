@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import os
+import re
 from pathlib import Path
 
 from playwright.async_api import async_playwright, expect
@@ -46,12 +47,8 @@ async def check_listening(page):
         }
       });
     }""")
-    async with page.expect_response(
-        lambda r: r.request.method == 'POST' and r.url.endswith('/voice')
-    ) as voice_response:
-        await join.click()
-    admitted = await voice_response.value
-    assert admitted.ok, f"Listen-only admission returned HTTP {admitted.status}"
+    await join.click()
+    # Admission can use WebSocket or HTTP. Both must produce the same joined state.
     await expect(panel).to_have_attribute('data-joined', 'true')
     assert await page.evaluate("window.__captureAttempts") == 0, "Listen-only asked for microphone access"
     mic = panel.locator('[data-voice-action="mic"]')
@@ -70,7 +67,7 @@ async def check_listening(page):
     await speaker.click()
     await expect(speaker).to_have_attribute('aria-pressed', 'false')
     await set_language(page, "zh")
-    await expect(mic).to_have_text('打开麦克风')
+    await expect(mic).to_have_accessible_name(re.compile('麦克风'))
     await expect(notice).to_contain_text('麦克风')
     await expect(panel).to_have_attribute('data-joined', 'true')
     await set_language(page, "en")

@@ -1,3 +1,4 @@
+import { attachRoomChannel, roomChanged } from './room-channel.mjs';
 import { handleVoice } from './voice.mjs';
 import {advanceBots} from './bots.mjs';
 import { createRoom, joinRoom, applyAction, viewRoom, touchPlayer } from './game.mjs';
@@ -34,6 +35,7 @@ const errorStatuses = Object.freeze({
   ILLEGAL_QUEST: 400, DUPLICATE: 409, NOT_MEMBER_OF_TEAM: 403,
   GOOD_CANNOT_FAIL: 403, NOT_HOLDER: 403, ILLEGAL_TARGET: 400,
   NOT_ASSASSIN: 403, CHAT_TOO_FAST: 429, ROOM_NOT_FOUND: 404, BUSY: 503,
+  SEAT_CHANGED: 409, SEAT_PENDING: 409, SEAT_EXPIRED: 409,
   UNAVAILABLE: 503, RATE_LIMIT: 429, ORIGIN: 403, METHOD: 405
 });
 
@@ -190,6 +192,7 @@ async function roomOperation(db, request, code, op, body) {
     if (!row) fail('ROOM_NOT_FOUND');
     const { room, sessions } = JSON.parse(row.payload);
     let id;
+    let notifyPeers = op !== 'state';
     if (joining) {
       id = seat.id;
       joinRoom(room, id, body.name, now);
@@ -203,6 +206,7 @@ async function roomOperation(db, request, code, op, body) {
         const heartbeat = player.botControlled || player.lastSeenAt === null || now - player.lastSeenAt >= HEARTBEAT_INTERVAL;
         if (heartbeat) touchPlayer(room,id,now);
         const progressed = tickOnRead(room,row.revision,now,heartbeat);
+        notifyPeers = progressed;
         if (!heartbeat && !progressed) return visible(room,id,row.revision,now);
       } else {
         if (session.recent.includes(body.requestId)) return visible(room, id, row.revision, now);
@@ -223,6 +227,7 @@ async function roomOperation(db, request, code, op, body) {
       : db.prepare('DELETE FROM avalon_rooms WHERE code=? AND revision=?').bind(code, row.revision);
     const result = await update.run();
     if (result.meta.changes) {
+      if (notifyPeers) roomChanged(code,nextRevision,room.players);
       const view = visible(room, id, nextRevision, now);
       return joining ? { ...view, token: seat.token } : view;
     }
@@ -232,12 +237,29 @@ async function roomOperation(db, request, code, op, body) {
   fail('BUSY');
 }
 
+export function connectRoomChannel(socket, request, env, code) {
+  corsHeaders(request,env);
+  const primary = () => env.DB.withSession ? env.DB.withSession('first-primary') : env.DB;
+  const headers = token => new Request(request.url,{headers:{Authorization:'Bearer '+token}});
+  attachRoomChannel(socket,code,
+    token => roomOperation(primary(),headers(token),code,'state',null),
+    async (token,body) => handleVoice(primary(),env,code,await readKey(headers(token)),body));
+}
+
 export async function handleApi(request, env) {
   let headers = { Vary: 'Origin' };
   try {
     headers = corsHeaders(request, env);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
     const path = new URL(request.url).pathname;
+    const socketRoute = /^\/api\/rooms\/(\d{6})\/events$/.exec(path);
+    if (socketRoute && request.method==='GET' && request.headers.get('Upgrade')?.toLowerCase()==='websocket' && typeof WebSocketPair!=='undefined') {
+      if (!env.DB) fail('UNAVAILABLE');
+      const [client,server]=Object.values(new WebSocketPair());
+      server.accept();
+      connectRoomChannel(server,request,env,socketRoute[1]);
+      return new Response(null,{status:101,webSocket:client});
+    }
     const match = /^\/api\/rooms\/(\d{6})\/(join|state|action|voice)$/.exec(path);
     if (path !== '/api/rooms' && !match) fail('ROOM_NOT_FOUND');
     const op = match?.[2] || 'create';

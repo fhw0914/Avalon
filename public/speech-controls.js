@@ -9,27 +9,34 @@ const rows={
   muted:['恢复','Unmute'],mute:['静音','Mute'],unavailable:['此浏览器无法播放 AI 语音。字幕仍可阅读。','This browser cannot play AI speech. Subtitles remain available.'],
   failed:['语音未能播放。可试听后重试，文字仍保留在聊天中。','Audio could not play. Try the test again. The text is available in chat.'],
   local:['本机合成','On-device voice'],seat:['号','Seat'],volume:['音量','Volume'],
+  options:['AI 声音设置','AI voice settings'],close:['关闭','Close'],active:['AI 语音已开','AI voices on'],
   privacy:['AI 发言在本机合成。开启朗读不会打开麦克风。','AI speech is synthesized on this device. Enabling it keeps your microphone off.'],
 };
 const panels=new WeakMap();
 function node(tag,cls){const n=document.createElement(tag);n.className=cls;return n;}
 function build(speech){
   const p={};p.root=node('section','av-speech-panel');
-  p.head=node('header','av-speech-head');p.root.append(p.head);
-  p.title=node('h3','');p.status=node('span','av-speech-status');p.head.append(p.title,p.status);
-  p.sub=node('p','av-speech-subtitle');p.sub.dataset.aiSubtitle='';p.root.append(p.sub);
-  p.line=node('div','av-speech-buttons');p.root.append(p.line);
+  p.toggle=node('button','av-speech-button av-speech-toggle');p.toggle.type='button';p.toggle.dataset.aiAudio='options';
+  p.toggle.setAttribute('aria-haspopup','dialog');p.root.append(p.toggle);
+  p.dialog=node('dialog','av-voice-dialog av-speech-dialog');p.dialog.setAttribute('aria-labelledby','ai-sound-title');p.root.append(p.dialog);
+  p.toggle.addEventListener('click',()=>{if(!p.dialog.open)p.dialog.showModal();});
+  p.head=node('header','av-voice-dialog-head');p.dialog.append(p.head);
+  p.title=node('h2','');p.title.id='ai-sound-title';p.close=node('button','av-speech-button');p.close.type='button';
+  p.close.addEventListener('click',()=>p.dialog.close());p.head.append(p.title,p.close);
+  const body=node('div','av-voice-details');p.dialog.append(body);p.status=node('span','av-speech-status');body.append(p.status);
+  p.sub=node('p','av-speech-subtitle');p.sub.dataset.aiSubtitle='';body.append(p.sub);
+  p.line=node('div','av-speech-buttons');body.append(p.line);
   const acts={enable:()=>speech.enable(true),disable:()=>speech.enable(false),test:()=>speech.testAudio(),
     pause:()=>speech.pause(),resume:()=>speech.resume(),skip:()=>speech.skip(),replay:()=>speech.replay()};
   for(const key of Object.keys(acts)){
     const b=p[key]=node('button','av-speech-button');b.type='button';b.dataset.aiAudio=key;
-    b.addEventListener('click',()=>Promise.resolve(acts[key]()).catch(()=>{}));p.line.append(b);
+    b.addEventListener('click',()=>Promise.resolve(acts[key]()).catch(()=>{}));if(key==='enable')p.root.prepend(b);else p.line.append(b);
   }
-  p.details=node('details','av-speech-mix');p.root.append(p.details);
+  p.details=node('details','av-speech-mix');body.append(p.details);
   p.mix=node('summary','');p.details.append(p.mix);
   p.seats=node('div','av-speech-mix-seats');p.details.append(p.seats);
   p.help=node('small','av-speech-help');p.details.append(p.help);
-  p.error=node('p','av-speech-error');p.error.setAttribute('role','status');p.root.append(p.error);
+  p.error=node('p','av-speech-error');p.error.setAttribute('role','status');body.append(p.error);
   p.seatNodes=new Map();return p;
 }
 function mixer(p,speech,players,lang,t){
@@ -63,7 +70,13 @@ export function mountSpeechControls(host,speech,view,lang){
   if(p.root.parentNode!==host)host.replaceChildren(p.root);
   const st=speech.status,allowed=view.settings.botSpeech!=='text',supported=speech.supportsRead,busy=st.phase!=='idle';
   const bots=view.players.filter(x=>x.isBot||x.botControlled);
-  p.title.textContent=t('title');p.mix.textContent=t('mix');p.help.textContent=t('privacy');
+  p.root.hidden=!bots.length;
+  if(!bots.length&&p.dialog.open)p.dialog.close();
+  p.title.textContent=t('options');p.close.textContent=t('close');p.toggle.title=t('options');p.toggle.setAttribute('aria-label',t('options'));
+  p.toggle.textContent=busy&&st.id&&view.players.some(x=>x.id===st.id)?'AI · '+view.players.find(x=>x.id===st.id).seat:t(st.enabled?'active':'title');
+  p.toggle.dataset.playing=String(st.phase==='speaking');
+  p.toggle.classList.toggle('av-speech-failed',st.notice==='failed');
+  p.mix.textContent=t('mix');p.help.textContent=t('privacy');
   const speaker=view.players.find(x=>x.id===st.id);
   const identity=speaker?(lang==='en'?t('seat')+' '+speaker.seat:speaker.seat+t('seat'))+' · '+speaker.name:'';
   const status=!supported?'unavailable':st.globalMuted?'silentOutput':busy?st.phase:!allowed?'mutedRoom':st.enabled?'ready':'locked';

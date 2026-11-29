@@ -1,3 +1,4 @@
+import {openRoomChannel} from './room-channel.js';
 import {icon} from './icons.js';
 import {translate} from './strings.js';
 import {roleCatalog, openGuide, updateGuideLanguage} from './guide.js';
@@ -14,6 +15,7 @@ const store = {
   remove(k) { try { localStorage.removeItem('avalon.'+k); } catch { /* unavailable */ } }
 };
 let lang = store.get('language')==='en'?'en':'zh';
+let roomChannel, refreshOwner, desiredRevision=-1;
 let session = null, view = null, revision = -1, pollTimer, delay = 0, showingOffline = false;
 let formMode = null, formBusy = false, formError = '', toastTimer;
 const t = key => translate(key,lang);
@@ -93,6 +95,14 @@ function paintForm(values) {
 }
 async function request(path,{method='GET',body,token}={}) {
   if(path.startsWith('/api/rooms/practice/'))return practiceRequest(path,{method,body,token});
+  if(session && roomChannel?.ready && token===session.token){
+    const base='/api/rooms/'+session.code+'/';
+    const op=method==='GET'&&path===base+'state'?'state':method==='POST'&&path===base+'voice'?'voice':null;
+    if(op) {
+      try {return await roomChannel.read(op,body);}
+      catch(error){if(error.message!=='NETWORK')throw error;}
+    }
+  }
   const headers={};
   if(token) headers.Authorization='Bearer '+token;
   if(body) headers['Content-Type']='application/json';
@@ -157,10 +167,21 @@ function closeMedia() {
   const room=byId('room-root');
   if(room)clearRoomMedia(room);
 }
-window.addEventListener('pagehide',closeMedia);
+window.addEventListener('pagehide',()=>{closeMedia();roomChannel?.close();});
+window.addEventListener('pageshow',e=>{if(e.persisted&&session&&!session.local)startChannel(session);});
+function startChannel(seat) {
+  roomChannel?.close();
+  roomChannel=openRoomChannel(api,seat,data=>{if(session===seat)accept(data);},rev=>{
+    if(session!==seat||rev<=revision)return;
+    desiredRevision=Math.max(desiredRevision,rev);
+    if(refreshOwner!==seat){clearTimeout(pollTimer);pollTimer=setTimeout(refresh,50);}
+  });
+}
 function resume(seat,data) {
   if(session && session!==seat)closeMedia();
+  roomChannel?.close();roomChannel=null;desiredRevision=-1;
   session=seat;view=null;revision=-1;delay=0;showingOffline=false;
+  if(!seat.local)startChannel(seat);
   if(!seat.local){store.set('active',seat.code);store.remove('reserve');}
   roomUrl(seat.code);clearTimeout(pollTimer);
   if(data) {accept(data);schedule();} else {showRestore();refresh();}
@@ -191,11 +212,13 @@ function accept(data) {
 }
 function schedule() {
   clearTimeout(pollTimer);if(!session)return;
-  pollTimer=setTimeout(refresh,delay||(document.hidden?12000:session.local?650:2000));
+  const interval=document.hidden?12000:session.local?650:roomChannel?.ready?2600:3000;
+  pollTimer=setTimeout(refresh,delay||((desiredRevision>revision)?60:interval));
 }
 async function refresh() {
   clearTimeout(pollTimer);
-  const active=session;if(!active)return;
+  const active=session;if(!active||refreshOwner===active)return;
+  refreshOwner=active;
   try {
     const data=await request('/api/rooms/'+active.code+'/state',{token:active.token});
     if(session!==active)return;
@@ -205,10 +228,10 @@ async function refresh() {
     if(session!==active)return;
     if(['ACCESS','ROOM_NOT_FOUND'].includes(e.message)){detach(true);toast(t('noSeat'));return;}
     showingOffline=true;delay=Math.min(12000,Math.max(2300,delay*2));if(view)paintRoom();else showRestore();
-  } finally {if(session===active)schedule();}
+  } finally {if(refreshOwner===active)refreshOwner=null;if(session===active)schedule();}
 }
 function detach(forgetSeat) {
-  closeMedia();
+  closeMedia();roomChannel?.close();roomChannel=null;desiredRevision=-1;
   if(session?.local)closePractice();
   else if(session) {
     if(forgetSeat){store.remove(seatKey(session.code));if(store.get('reserve')===session.code)store.remove('reserve');}

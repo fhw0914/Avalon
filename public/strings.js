@@ -21,6 +21,8 @@ const copy = {
   ROOM_FULL:['房间已满，可请房主调整人数。','The table is full. The host can adjust its size.'], ROOM_STARTED:['对局已经开始，无法加入新玩家。','This game has started. New players can join the next game.'],
   NAME_TAKEN:['房间里已经有人使用这个昵称。','That nickname is already at the table.'], HOST_ONLY:['此操作仅限房主。','Only the host can do that.'],
   WRONG_PHASE:['对局已进入下一阶段。','The game is in a different phase now.'], STALE_PHASE:['阶段已更新，请查看当前操作。','The round has advanced. Check the current action.'],
+  SEAT_CHANGED:['座位已有变化，请重新选择。若要缩小房间，请先让范围外的真人移到保留的座位。','The seating has changed. Choose again. To shrink the table, ask players outside the new range to move first.'],
+  SEAT_PENDING:['有一项排座申请正在等待答复。','A seating request is awaiting a response.'], SEAT_EXPIRED:['这项排座申请已失效。','This seating request has expired.'],
   NOT_READY:['请等待房间满员并且全员准备。','All seats must be filled and every player ready.'], NOT_LEADER:['请等待队长组队。','Only the current leader may propose a team.'],
   ILLEGAL_TEAM:['请选择对应人数的不同队员。','Select the required number of different team members.'], ILLEGAL_QUEST:['当前不能选择这项任务。','That Quest is not available.'],
   DUPLICATE:['本次选择已经提交。','Your choice has already been submitted.'], NOT_MEMBER_OF_TEAM:['仅任务成员可以出牌。','Only Quest members can submit a card.'],

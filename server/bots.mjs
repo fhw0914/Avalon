@@ -43,7 +43,8 @@ export function advanceBots(room, now = Date.now()) {
     if (clockChanged) return true;
     return advanceImmersiveBots(room,now) || changed;
   }
-  if (room.phase === 'lobby' || room.phase === 'ended') return changed;
+  if (room.phase === 'lobby') return advanceClock(room,now) || changed;
+  if (room.phase === 'ended') return changed;
   const bots = room.players.filter(p => p.isBot || p.botControlled);
   if (!bots.length) return changed;
   const phaseId = room.phaseId;
@@ -88,8 +89,8 @@ export function advanceBots(room, now = Date.now()) {
       return true;
     }
     const privateDiscussion = view.phase === 'assassinate' && view.private.faction === 'evil';
-    const discussion = view.phase === 'propose' || privateDiscussion;
-    const latestQuestion = view.phase === 'propose' && view.chat.findLast(m => m.at >= view.phaseSince &&
+    const discussion = (view.phase === 'propose' && view.conversation.canPost) || privateDiscussion;
+    const latestQuestion = view.phase === 'propose' && view.conversation.canPost && view.chat.findLast(m => m.at >= view.phaseSince &&
       m.playerId && !m.botSpeech && typeof m.text === 'string' && /[?？]|why|what|how|为什么|怎么|为何|解释/i.test(m.text));
     if (latestQuestion && timing.answered !== latestQuestion.id && (timing.replies ?? 0) < 2) {
       const mySeat = view.players.find(p => p.id === view.me);
@@ -174,7 +175,7 @@ function advanceImmersiveBots(room,now) {
       act(v.me,{type:v.phase,quest:v.quest,team:v.team});
       return true;
     }
-    if (v.phase==='discussion' && v.settings.voiceMode==='sequential') {
+    if (v.phase==='discussion') {
       if (v.me!==v.discussion.speakerId) continue;
       if (timing.spoken[v.me]!==v.voice.epoch) {
         timing.spoken[v.me]=v.voice.epoch;
@@ -184,22 +185,14 @@ function advanceImmersiveBots(room,now) {
       return true;
     }
     const evil = v.phase==='assassinate' && v.private.faction==='evil';
-    const free = v.phase==='discussion' || v.phase==='freeDiscussion';
-    if (free || evil) {
-      const question=free?pendingBotQuestion(v):null;
-      const fresh=question && timing.lastReply!==question.id;
-      if ((fresh || !timing.spoken[v.me]) && timing.freeLines<(fresh?4:2)) {
+    if (evil) {
+      if (!timing.spoken[v.me] && timing.freeLines<2) {
         timing.spoken[v.me]=true;
         ++timing.freeLines;
-        if (fresh) timing.lastReply=question.id;
-        if (say(v,opts,evil?'evil':'public',fresh?'reply':'discussion',question)) return true;
+        if (say(v,opts,'evil','discussion')) return true;
       }
       const floor={fast:3500,standard:10000,natural:16000}[v.settings.botSpeed] ?? 10000;
       if (elapsed<floor) continue;
-      if (free) {
-        if (v.leaderId===v.me) { act(v.me,{type:'finishDiscussion'}); return true; }
-        continue;
-      }
     }
     if (!eligible(v)) continue;
     const decision=decideBot(v,opts);

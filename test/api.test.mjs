@@ -104,7 +104,7 @@ test('five independent HTTP sessions play a complete match, with sealed ballots 
   // Disconnect the host mid-game; others still read and chat. Reconnecting restores that seat.
   await c.act(host, {type:'leave'});
   assert.equal((await c.state(seats[1])).players.find(p => p.id === host.playerId).online, false);
-  await c.act(seats[1], {type:'chat', text:'Hello, 圆桌!'});
+  await c.act(byId(seats,reloaded.leaderId), {type:'chat', text:'Hello, 圆桌!',phaseId:reloaded.phaseId});
   assert.equal((await c.state(host)).players.find(p => p.id === host.playerId).online, true);
 
   for (let k = 0; k < 3; k++) {
@@ -360,4 +360,88 @@ test('a saved pre-upgrade match restores its existing private seat and legacy ph
   assert.deepEqual(v.players.map(p=>p.seat),[1,2,3,4,5]);
   const result=await c.act(host,{type:'propose',team:seats.slice(0,2).map(x=>x.playerId),quest:1,phaseId:v.phaseId});
   assert.equal(result.state.phase,'vote');
+});
+
+test('concurrent HTTP chair claims yield one winner; consent is private, reproducible on reconnect and atomic', async t => {
+  const {origin} = await serve(t);
+  const c = http(origin);
+  const host = await c.create('Host',{capacity:6});
+  const [alice,bob,other] = await Promise.all(['Alice','Bob','Other'].map(name=>c.join(host.code,name)));
+  const phaseId = host.state.phaseId;
+  const claim = {type:'takeSeat',seat:6,occupant:null,phaseId};
+  const claims = await Promise.all([c.action(alice,claim),c.action(bob,claim)]);
+  assert.deepEqual(claims.map(r=>r.status).sort(),[200,409]);
+  assert.equal(claims.find(r=>r.status===409).body.error,'SEAT_CHANGED');
+  const before = await c.state(host);
+  assert.equal(before.players.filter(p=>p.seat===6).length,1);
+  assert.equal(new Set(before.players.map(p=>p.seat)).size,4);
+  const aSeat = before.players.find(p=>p.id===alice.playerId).seat;
+  const bSeat = before.players.find(p=>p.id===bob.playerId).seat;
+  const command = {type:'requestSeatSwap',target:bob.playerId,seat:bSeat,phaseId};
+  const [proposalA,proposalB] = await Promise.all([c.action(alice,command),c.action(alice,command)]);
+  assert.deepEqual([proposalA,proposalB].map(r=>r.status).sort(),[200,409]);
+  assert.equal([proposalA,proposalB].find(r=>r.status===409).body.error,'SEAT_PENDING');
+  const p = (await c.state(alice)).private.seatRequest;
+  const reconnect = await c.state({code:host.code,token:bob.token});
+  assert.deepEqual(reconnect.private.seatRequest,p);
+  assert.equal(JSON.stringify(await c.state(host)).includes(p.id),false);
+  const respond = {type:'respondSeatRequest',id:p.id,accept:true,phaseId};
+  assert.equal((await c.action(other,respond)).body.error,'SEAT_EXPIRED');
+  assert.equal((await c.action(alice,respond)).body.error,'ACCESS');
+  const requestId = crypto.randomUUID();
+  const accepted = await Promise.all([c.action(bob,respond,requestId),c.action(bob,respond,requestId)]);
+  assert.ok(accepted.every(packet=>packet.status===200));
+  const after = await c.state(other);
+  assert.equal(after.players.find(x=>x.id===alice.playerId).seat,bSeat);
+  assert.equal(after.players.find(x=>x.id===bob.playerId).seat,aSeat);
+  assert.equal(after.chat.length,before.chat.length);
+  assert.equal((await c.state(alice)).private.seatRequest,null);
+  assert.equal((await c.action(bob,respond)).body.error,'SEAT_EXPIRED');
+
+  const retry = await c.act(alice,{...command,seat:aSeat});
+  const raceId = retry.state.private.seatRequest.id;
+  const [cancel,accept] = await Promise.all([
+    c.action(alice,{type:'cancelSeatRequest',id:raceId,phaseId}),
+    c.action(bob,{...respond,id:raceId}),
+  ]);
+  assert.deepEqual([cancel.status,accept.status].sort(),[200,409]);
+  assert.equal([cancel,accept].find(r=>r.status===409).body.error,'SEAT_EXPIRED');
+  const final = await c.state(host);
+  assert.equal(final.players.find(x=>x.id===alice.playerId).seat,accept.status===200?aSeat:bSeat);
+  assert.equal(final.players.find(x=>x.id===bob.playerId).seat,accept.status===200?bSeat:aSeat);
+});
+
+test('HTTP shuffle ballots bind to the roster, close at expiry, and do not disclose a pending pair after a deal', async t => {
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const {origin} = await serve(t);
+  const c = http(origin);
+  const host = await c.create('Host');
+  const alice = await c.join(host.code,'Alice');
+  const phaseId = host.state.phaseId;
+  const shuffle = {type:'shuffleSeats',phaseId};
+  const sh = (await c.act(host,shuffle)).state.private.seatRequest;
+  const bob = await c.join(host.code,'Bob');
+  const reply = (request,accept) => ({type:'respondSeatRequest',id:request.id,accept,phaseId});
+  assert.equal((await c.state(alice)).private.seatRequest,null);
+  assert.equal((await c.action(alice,reply(sh,true))).body.error,'SEAT_EXPIRED');
+
+  const p = (await c.act(host,shuffle)).state.private.seatRequest;
+  await c.act(alice,reply(p,true));
+  const current = await c.state(bob);
+  assert.deepEqual(current.private.seatRequest.accepted,[host.playerId,alice.playerId]);
+  t.mock.timers.setTime(p.expiresAt);
+  assert.equal((await c.state(bob)).private.seatRequest,null);
+  assert.equal((await c.action(bob,reply(p,true))).body.error,'SEAT_EXPIRED');
+  const soFar = state => state.players.map(p=>[p.id,p.seat]);
+  assert.deepEqual(soFar(await c.state(host)),soFar(current));
+
+  await c.act(host,{type:'fillBots'});
+  const initial = await c.state(host);
+  const aSeat = initial.players.find(p=>p.id===alice.playerId).seat;
+  const swap = (await c.act(bob,{type:'requestSeatSwap',target:alice.playerId,seat:aSeat,phaseId})).state.private.seatRequest;
+  for (const seat of [host,alice,bob]) await c.act(seat,{type:'ready',ready:true});
+  await c.act(host,{type:'start',phaseId});
+  assert.equal((await c.action(alice,reply(swap,true))).body.error,'WRONG_PHASE');
+  assert.deepEqual(soFar(await c.state(host)),soFar(initial));
+  for (const seat of [host,alice,bob]) assert.equal((await c.state(seat)).private.seatRequest,null);
 });

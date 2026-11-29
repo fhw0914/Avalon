@@ -29,7 +29,7 @@ test('waiting table preserves the seat numbers of everyone around a real empty s
   assert.deepEqual(attr(html,'data-seat-number'),['1','2','3','4','5']);
   assert.match(html,/class="rt-seat empty" data-seat-number="3"/);
   assert.ok(html.includes('First &lt;player&gt;'));assert.ok(!html.includes('First <player>'));
-  act(r,'p1','moveSeat',{target:'p1',seat:3});
+  act(r,'p1','takeSeat',{seat:3,occupant:null});
   const moved=numberedTable(state(r,'p1','zh'));
   assert.match(moved,/data-seat-id="p1" data-seat-number="3"/);
   assert.match(moved,/class="rt-seat empty" data-seat-number="1"/);

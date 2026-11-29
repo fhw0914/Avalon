@@ -288,66 +288,121 @@ async def enable_live(clients, phase, current=None):
         await expect(mic).to_have_attribute('aria-pressed','true',timeout=20_000)
 
 
+async def check_owner(clients, phase, pid):
+    owner=next(p for p in clients if p.pid==pid)
+    for client in clients:
+        await expect(client.page.locator('.rt-shell')).to_have_attribute('data-room-phase',phase)
+        await expect(client.page.locator('.voice-panel')).to_have_attribute('data-can-send',str(client==owner).lower())
+        if client!=owner:
+            assert (await client.page.evaluate('() => __qaAudio.stats()'))['sendEnabled']==0
+    await enable_live([owner],phase)
+    await tones_match(clients,{pid})
+    print(f'PASS {phase}, only seat {owner.index+1} sent an identifiable tone to all four listeners.',flush=True)
+
+
+async def quiet(clients,phase):
+    await wait_channels(clients,'off')
+    for client in clients:
+        await expect(client.page.locator('.rt-shell')).to_have_attribute('data-room-phase',phase)
+    await tones_match(clients,set())
+    for _ in range(3):
+        metrics=await asyncio.gather(*(p.page.evaluate('() => __qaAudio.stats()') for p in clients))
+        assert all(m['sendEnabled']==0 and m['decodedAudible']==0 for m in metrics),metrics
+        await asyncio.sleep(.15)
+        await read_tones(clients)
+    print(f'PASS {phase}, all five monitors silent and no enabled sender tracks.',flush=True)
+
+
+async def clear_second_game(clients):
+    await reveal(clients)
+    for _ in range(5):
+        await await_phase(clients[0],'initialTeam')
+        state=await submit_team(clients,'initialTeam')
+        for pid in state['discussion']['order'][:-1]:
+            person=next(p for p in clients if p.pid==pid)
+            state=await person.act('endVoiceTurn',state,epoch=state['voice']['epoch'])
+        state=await submit_team(clients,'finalTeam')
+        await asyncio.gather(*(p.act('vote',state,approve=False) for p in clients))
+    await await_phase(clients[0],'ended')
+    await release_test_room(clients)
+
+
 async def phase_voice(browser,url):
-    clients=await room(browser,url,5,5,lady=True,voiceEnabled=True,voiceMode='sequential',voiceTurnSeconds=180,voiceDuringVote=False,extraDiscussion=True,revealSeconds=3)
+    clients=await room(browser,url,5,5,lady=True,voiceEnabled=True,voiceTurnSeconds=0,revealSeconds=5)
     all_ids={p.pid for p in clients}
     await asyncio.gather(*(join_voice(p) for p in clients))
     await tones_match(clients,all_ids)
+    scenes=os.environ.get('AVALON_QA_SCENES')
+    directory=Path(scenes) if scenes else None
+    from round_checks import screenshot
+    await screenshot(clients[0].page,directory,'v4-lobby-voice-live')
     await start_game(clients)
-    await wait_channels(clients,'off')
-    await tones_match(clients,set())
+    await quiet(clients,'reveal')
     roles=await reveal(clients)
-    for i in range(3):
-        await await_phase(clients[0],'initialTeam')
+    previous_leader=None
+    for i in range(4):
+        v=await await_phase(clients[0],'initialTeam')
+        lead=v['leaderId']
+        if previous_leader:
+            by_seat=[p['id'] for p in v['players']]
+            assert lead==by_seat[(by_seat.index(previous_leader)+1)%len(by_seat)]
+        previous_leader=lead
+        if i<2:await check_owner(clients,'initialTeam',lead)
         v=await submit_team(clients,'initialTeam')
         order=v['discussion']['order']
+        assert order[-1]==lead
         for turn,pid in enumerate(order[:-1]):
             assert v['phase']=='discussion' and v['discussion']['speakerId']==pid
             person=next(p for p in clients if p.pid==pid)
-            if i==0 and turn<2:
-                await enable_live([person],'discussion',pid)
-                await tones_match(clients,{pid})
+            if i==0 or (i==1 and turn==0):
+                await check_owner(clients,'discussion',pid)
+                if i==0 and turn==0:
+                    await screenshot(person.page,directory,'v4-speaker-voice-live')
             v=await person.act('endVoiceTurn',v,epoch=v['voice']['epoch'])
-        assert v['phase']=='freeDiscussion'
-        if i==0:
-            await enable_live(clients,'freeDiscussion')
-            await tones_match(clients,all_ids)
-        leader=next(p for p in clients if p.pid==v['leaderId'])
-        await leader.act('finishDiscussion',v)
-        await submit_team(clients,'finalTeam')
-        if i==0:
-            await wait_channels(clients,'off')
-            await tones_match(clients,set())
-        await approve(clients)
+        assert v['phase']=='finalTeam'
+        if i==0:await check_owner(clients,'finalTeam',lead)
+        v=await submit_team(clients,'finalTeam')
+        if i<2:await quiet(clients,'vote')
+        await asyncio.gather(*(p.act('vote',v,approve=i>0) for p in clients))
+        if not i:continue
         await await_phase(clients[0],'mission')
-        if i==0:
-            await wait_channels(clients,'off')
-            await tones_match(clients,set())
+        if i==1:await quiet(clients,'mission')
         await all_success(clients)
         v=await await_phase(clients[0],{'initialTeam','lady','assassinate'})
         if v['phase']=='lady':
-            await wait_channels(clients,'off')
-            await tones_match(clients,set())
+            await quiet(clients,'lady')
             holder=next(p for p in clients if p.pid==v['ladyId'])
             target=next(p.pid for p in clients if p!=holder and p.pid not in v['ladyUsed'])
             await holder.act('inspect',v,target=target)
-    evils=[p for p in clients if roles[p.pid] in ('assassin','minion')]
+    evils=[p for p in clients if roles[p.pid] in ('assassin','minion','morgana','mordred','oberon')]
     goods=[p for p in clients if p not in evils]
     await wait_channels(evils,'evil')
     await wait_channels(goods,'off')
+    for p in evils:
+        dialog=p.page.locator('dialog[open][data-modal="showdown"]')
+        await expect(dialog).to_be_visible()
+        await dialog.locator('[data-room-action="close"]').first.click()
     await enable_live(evils,'assassinate')
     await tones_match(evils,{p.pid for p in evils})
-    async def good_isolated():
-        seen=await read_tones(goods)
-        return all(not any(t and abs(t-360-e.index*135)<=45 for t in row.values() for e in evils) for row in seen)
-    assert await good_isolated()
+    for _ in range(3):
+        for tones in await read_tones(goods):
+            assert not any(t>0 for t in tones.values()),'An unauthorized listener decoded audio'
+        await asyncio.sleep(.3)
     killer=next(p for p in clients if roles[p.pid]=='assassin')
     await killer.act('assassinate',await killer.state(),target=next(p.pid for p in goods if roles[p.pid]=='merlin'))
     await wait_channels(clients,'public')
+    for p in clients:
+        close=p.page.locator('dialog[open] [data-room-action="close"]:visible').first
+        if await close.is_visible():await close.click()
     await enable_live(clients,'ended')
     await tones_match(clients,all_ids)
-    await release_test_room(clients)
-    print('PASS sequential handoff, concurrent free restoration, reveal/vote/mission/Lady silence, Evil-only assassination and public ending',flush=True)
+    await clients[0].act('rematch',await clients[0].state())
+    await enable_live(clients,'lobby')
+    await tones_match(clients,all_ids)
+    await start_game(clients)
+    await quiet(clients,'reveal')
+    await clear_second_game(clients)
+    print('PASS authenticated lobby, leader proposal and summary, clockwise handoffs, rejection rotation, secret phases, evil-only, public ending, rematch, second identity silence.',flush=True)
 
 
 async def wait_channels(clients,channel):

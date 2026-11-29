@@ -140,7 +140,7 @@ async function run() {
       }
       await click(leader,action('initialTeam'));
       await wait(()=>$(host,'[data-current-speaker]'),'No speaker appeared.');
-      if(i===0)await checkpoint(host,'[data-speech-order]');
+      if(i===0)await checkpoint(host,'.rt-seat.turn-current');
       while(!frames.some(f=>$(f,action('finalTeam')))){
         const current=await wait(()=>frames.find(f=>$(f,action('endVoiceTurn'))) ||
           frames.find(f=>$(f,action('finalTeam'))),'Missing speaker or leader.');

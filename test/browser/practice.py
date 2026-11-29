@@ -76,6 +76,9 @@ async def step(page):
     if phase=='ended':return phase
     if await page.locator('dialog[open]').count():
         if await control(page,'doStrike').is_visible():await control(page,'doStrike').click()
+        elif phase=='assassinate' and state['private']['role']=='assassin' and await control(page,'strike').is_visible():
+            await page.locator('dialog[open] [data-room-input="target"]').select_option(state['private']['assassinTargets'][0])
+            await control(page,'strike').click()
         return phase
     action=None
     if phase in ('initialTeam','finalTeam') and me==state['leaderId']:

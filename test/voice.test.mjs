@@ -134,14 +134,14 @@ test('phase policies, server speaker clock, early end and timeouts rotate author
   assert.equal(voiceView(room,b,6999).endsAt,7000);
   const bot=voiceView(room,c,7000);
   assert.equal(bot.speakerId,c);assert.equal(bot.canSend,false);
-  assert.equal(voiceView(room,a,12000).mode,'free');assert.ok(voiceView(room,b,12000).canSend);
+  assert.equal(voiceView(room,a,12000).mode,'free');assert.equal(voiceView(room,b,12000).channel,'off');
   for(const phase of ['reveal','vote','mission','lady']){
     room.phase=phase;assert.equal(voiceView(room,a,20000).channel,'off');
   }
-  room.phase='vote';room.settings.voiceDuringVote=true;assert.ok(voiceView(room,b,20000).canSend);
+  room.phase='vote';room.settings.voiceDuringVote=true;assert.equal(voiceView(room,b,20000).canSend,false);
   room.phase='ended';assert.ok(voiceView(room,b,20000).canSend);
   room.settings.voiceEnabled=false;assert.equal(voiceView(room,b,20000).channel,'off');
-  assert.throws(()=>validateVoiceSettings({...VOICE_DEFAULTS,voiceTurnSeconds:0}),{code:'INVALID_CONFIG'});
+  assert.throws(()=>validateVoiceSettings({...VOICE_DEFAULTS,voiceTurnSeconds:4}),{code:'INVALID_CONFIG'});
 });
 test('TURN credentials expire, are HMAC-signed per room and seat, and do not expose the server secret',async()=>{
   const env={TURN_URLS:'turn:example.org:3478?transport=udp,turns:example.org:5349',TURN_SHARED_SECRET:'test-only'};
