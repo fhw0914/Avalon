@@ -1,0 +1,236 @@
+import {icon} from './icons.js';
+import {translate} from './strings.js';
+import {roleCatalog, openGuide, updateGuideLanguage} from './guide.js';
+import {renderRoom} from './play.js';
+
+const byId = id => document.getElementById(id);
+const main = byId('main'), dialog = byId('entry');
+const api = (window.AVALON_API || '').replace(/\/$/,'');
+const store = {
+  get(k) { try { return localStorage.getItem('avalon.'+k); } catch { return null; } },
+  set(k,v) { try { localStorage.setItem('avalon.'+k,v); } catch { /* browser may block persistence */ } },
+  remove(k) { try { localStorage.removeItem('avalon.'+k); } catch { /* unavailable */ } }
+};
+let lang = store.get('language')==='en'?'en':'zh';
+let session = null, view = null, revision = -1, pollTimer, delay = 0, showingOffline = false;
+let formMode = null, formBusy = false, formError = '', toastTimer;
+const t = key => translate(key,lang);
+const inviteAtLoad = new URL(location.href).searchParams.get('room');
+const seatKey = code => 'seat.'+code;
+function savedSeat(code) {
+  if (!code || !/^\d{6}$/.test(code)) return null;
+  try {
+    const s=JSON.parse(store.get(seatKey(code)));
+    return s?.code===code && typeof s.token==='string' && s.token.length===64 ? s : null;
+  } catch { return null; }
+}
+function roomUrl(code) {
+  const url = new URL(location.href);
+  if(code) url.searchParams.set('room',code); else url.searchParams.delete('room');
+  history.replaceState(null,'',url);
+}
+function setMenu(open) {
+  byId('language-menu').hidden=!open;
+  byId('language').setAttribute('aria-expanded',String(open));
+}
+function header() {
+  document.documentElement.lang=lang==='zh'?'zh-CN':'en';
+  document.title=view?t('roomTitle')+view.code:t('lobbyTitle');
+  byId('brand').setAttribute('aria-label',t('lobby'));
+  byId('nav').setAttribute('aria-label',t('navigation'));
+  byId('nav').innerHTML=[['lobby','hall'],['archive','cards'],['guide','book']].map(([key,i])=>'<button class="nav-link '+(key==='lobby'?'active':'')+'" data-nav="'+key+'" title="'+t(key)+'" aria-label="'+t(key)+'">'+icon(i,18)+'<span>'+t(key)+'</span></button>').join('');
+  byId('language').innerHTML=icon('globe',16)+'<span>'+t('lang')+'</span>'+icon('down',13);
+  const fullscreen=Boolean(document.fullscreenElement);
+  byId('fullscreen').innerHTML=icon(fullscreen?'collapse':'full',18);
+  byId('fullscreen').setAttribute('aria-label',t(fullscreen?'exitFull':'full'));
+  byId('fullscreen').title=t(fullscreen?'exitFull':'full');
+  byId('language-menu').querySelectorAll('[data-lang]').forEach(b=>b.setAttribute('aria-current',String(b.dataset.lang===lang)));
+  byId('footer').innerHTML='<span class="foot-name">AVALON</span><button class="foot-guide" data-nav="guide">'+t('guide')+'</button>';
+}
+function setLanguage(next) {
+  if(!['zh','en'].includes(next)) return;
+  lang=next; store.set('language',lang); setMenu(false); header();
+  if(view) paintRoom(); else if(session) showRestore(); else landing();
+  if(formMode && dialog.open) paintForm();
+  updateGuideLanguage(lang);
+}
+function guide(tab='rules',role=null) {openGuide({lang,tab,role,onLanguage:setLanguage});}
+function tile(id) {
+  const r=roleCatalog.find(role=>role.id===id);
+  return '<button type="button" class="role-tile '+r.side+'" data-role="'+r.id+'" aria-label="'+t('archive')+' · '+r.name[lang]+'"><span class="role-image"><img src="'+r.art+'" alt="" decoding="async"><span class="role-banner">'+icon(r.side==='good'?'shield':'flame',13)+t(r.side)+'</span></span><span class="role-info"><span class="role-heading"><span class="role-name">'+r.name[lang]+'</span>'+(lang==='zh'?'<span class="role-alt">'+r.name.en+'</span>':'')+'</span><span class="role-desc">'+t(id)+'</span></span></button>';
+}
+function landing() {
+  byId('footer').hidden=false;
+  const reserve=savedSeat(store.get('reserve'));
+  main.innerHTML='<div class="landing"><section class="hero" aria-labelledby="hero-title"><img class="hero-bg" src="./art/hero.webp" alt="" fetchpriority="high"><div class="hero-shade"></div><div aria-hidden="true" class="hero-frame"><i></i><i></i><i></i><i></i></div><div class="hero-copy"><div lang="en" class="herald-line">THE RESISTANCE</div><h1 id="hero-title">'+t('title')+'</h1><p>'+t('description')+'</p><div class="hero-facts"><span>'+icon('people',17)+t('seats')+'</span><span>'+icon('mask',17)+t('hidden')+'</span><span>'+icon('signal',16)+'<b class="fact-long">'+t('online')+'</b><b class="fact-short">'+t('onlineShort')+'</b></span></div><div class="hero-actions"><button class="brass-btn" id="create-room">'+icon('plus',20)+t('create')+'</button><button class="outline-btn" id="join-room">'+icon('door',20)+t('join')+'</button></div></div></section>'+(reserve?'<div class="resume-row"><button class="archive-more" id="resume-seat">'+t('recover')+' · '+reserve.code+'</button></div>':'')+'<section class="archive" aria-labelledby="archive-title"><div class="archive-heading"><div class="archive-title">'+icon('cards',27)+'<h2 id="archive-title">'+t('archive')+'</h2></div><span class="title-rule"></span><button class="archive-more" data-nav="archive">'+t('allRoles')+icon('next',14)+'</button></div><div class="role-grid">'+['merlin','percival','morgana','assassin'].map(tile).join('')+'</div></section></div>';
+  byId('create-room').onclick=()=>openEntry('create');
+  byId('join-room').onclick=()=>openEntry('join');
+  if(reserve) byId('resume-seat').onclick=()=>resume(reserve);
+}
+function openEntry(mode,code='') {
+  formMode=mode;formError='';formBusy=false;
+  paintForm({name:store.get('nickname')||'',code,size:5});
+  if(!dialog.open) dialog.showModal();
+  dialog.querySelector('input[name=name]').focus();
+}
+function paintForm(values) {
+  const prior=dialog.querySelector('form');
+  if(!values) values=prior?Object.fromEntries(new FormData(prior)):{};
+  const create=formMode==='create';
+  dialog.setAttribute('aria-labelledby','entry-title');
+  dialog.innerHTML='<div class="entry-inner"><button class="entry-lang" type="button" lang="'+(lang==='zh'?'en':'zh-CN')+'">'+icon('globe',15)+(lang==='zh'?'English':'简体中文')+'</button><button class="xbutton" type="button" aria-label="'+t('close')+'">'+icon('close')+'</button><div class="entry-icon">'+icon(create?'team':'door',26)+'</div><h2 id="entry-title">'+t(formMode)+'</h2><p>'+t(create?'newHint':'joinHint')+'</p><form id="entry-form" novalidate><label>'+t('name')+'<input name="name" autocomplete="nickname" maxlength="24" required placeholder="'+t('nameHint')+'"></label>'+(create?'<label>'+t('size')+'<select name="size">'+[5,6,7,8,9,10].map(n=>'<option value="'+n+'">'+n+t('playerUnit')+'</option>').join('')+'</select></label>':'<label>'+t('code')+'<input name="code" inputmode="numeric" autocomplete="off" required pattern="[0-9]{6}" maxlength="6" placeholder="'+t('codeHint')+'"></label>')+'<div class="entry-error" role="alert">'+(formError?t(formError):'')+'</div><button type="submit" class="brass-btn" '+(formBusy?'disabled':'')+'>'+icon(create?'plus':'door',18)+t(formBusy?'connecting':formMode)+'</button></form></div>';
+  const form=byId('entry-form');
+  form.elements.name.value=values.name||'';
+  if(create) form.elements.size.value=values.size||'5'; else form.elements.code.value=values.code||'';
+  dialog.querySelector('.xbutton').onclick=()=>{if(!formBusy)dialog.close()};
+  dialog.querySelector('.entry-lang').onclick=()=>{if(!formBusy)setLanguage(lang==='zh'?'en':'zh');};
+  form.onsubmit=enter;
+}
+async function request(path,{method='GET',body,token}={}) {
+  const headers={};
+  if(token) headers.Authorization='Bearer '+token;
+  if(body) headers['Content-Type']='application/json';
+  let res;
+  try {
+    res=await fetch(api+path,{method,headers,body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(12000)});
+  } catch {throw new Error('NETWORK');}
+  let payload;
+  try {payload=await res.json();} catch {throw new Error('UNAVAILABLE');}
+  if(!res.ok) throw new Error(payload.error||'UNAVAILABLE');
+  return payload;
+}
+async function enter(e) {
+  e.preventDefault();if(formBusy)return;
+  const fields=Object.fromEntries(new FormData(e.currentTarget));
+  const name=fields.name.trim();
+  if(!name||formMode==='join'&&!/^\d{6}$/.test(fields.code)) {
+    formError=name?'invalidCode':'emptyName';paintForm(fields);dialog.querySelector('[name='+(name?'code':'name')+']').focus();return;
+  }
+  formBusy=true;formError='';paintForm(fields);
+  try {
+    if(formMode==='join') {
+      const seat=savedSeat(fields.code);
+      if(seat) {
+        try {
+          const data=await request('/api/rooms/'+seat.code+'/state',{token:seat.token});
+          dialog.close();resume(seat,data);return;
+        } catch(e) {
+          if(!['ACCESS','ROOM_NOT_FOUND'].includes(e.message)) throw e;
+          store.remove(seatKey(fields.code));
+        }
+      }
+    }
+    const create=formMode==='create';
+    const data=await request(create?'/api/rooms':'/api/rooms/'+fields.code+'/join',{method:'POST',body:create?{name,settings:{capacity:Number(fields.size)}}:{name}});
+    store.set('nickname',name);
+    const seat={token:data.token,code:data.code,playerId:data.playerId};
+    store.set(seatKey(data.code),JSON.stringify(seat));dialog.close();resume(seat,data);
+  } catch(e) {formError=e.message;formBusy=false;paintForm(fields);}
+}
+function showRestore() {
+  byId('footer').hidden=true;
+  main.innerHTML='<section class="restore-panel"><h2>'+t(showingOffline?'offline':'restoring')+'</h2><div class="restore-actions"><button class="outline-btn" id="restore-back">'+t('back')+'</button>'+(showingOffline?'<button class="brass-btn" id="restore-retry">'+t('retry')+'</button>':'')+'</div></section>';
+  byId('restore-back').onclick=()=>detach(false);const retry=byId('restore-retry');if(retry)retry.onclick=()=>refresh();
+}
+function resume(seat,data) {
+  session=seat;view=null;revision=-1;delay=0;showingOffline=false;
+  store.set('active',seat.code);store.remove('reserve');roomUrl(seat.code);clearTimeout(pollTimer);
+  if(data) {accept(data);schedule();} else {showRestore();refresh();}
+}
+function toast(msg) {
+  const el=byId('toast');el.textContent=msg;el.hidden=false;clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>el.hidden=true,3300);
+}
+function paintRoom() {
+  if(!view)return;
+  byId('footer').hidden=true;
+  if(!byId('room-root')) main.innerHTML='<div id="net-state" role="status"></div><div id="room-root"></div>';
+  byId('net-state').innerHTML=showingOffline?'<div class="reconnect">'+t('offline')+'</div>':'';
+  renderRoom(byId('room-root'),view,{lang,act,leave,rules:()=>guide(),toast,refresh,session,settings:{}});
+}
+function accept(data) {
+  if(!session||data.code!==session.code||data.playerId!==session.playerId||data.revision<revision||!data.state)return;
+  const needsHeader = !view || view.code!==data.state.code;
+  revision=data.revision;view=data.state;
+  if(needsHeader)header();
+  paintRoom();
+}
+function schedule() {
+  clearTimeout(pollTimer);if(!session)return;
+  pollTimer=setTimeout(refresh,delay||(document.hidden?12000:2000));
+}
+async function refresh() {
+  clearTimeout(pollTimer);
+  const active=session;if(!active)return;
+  try {
+    const data=await request('/api/rooms/'+active.code+'/state',{token:active.token});
+    if(session!==active)return;
+    if(showingOffline)toast(t('backOnline'));
+    delay=0;showingOffline=false;accept(data);
+  } catch(e) {
+    if(session!==active)return;
+    if(['ACCESS','ROOM_NOT_FOUND'].includes(e.message)){detach(true);toast(t('noSeat'));return;}
+    showingOffline=true;delay=Math.min(12000,Math.max(2300,delay*2));if(view)paintRoom();else showRestore();
+  } finally {if(session===active)schedule();}
+}
+function detach(forgetSeat) {
+  if(session) {
+    if(forgetSeat){store.remove(seatKey(session.code));if(store.get('reserve')===session.code)store.remove('reserve');}
+    else store.set('reserve',session.code);
+  }
+  clearTimeout(pollTimer);store.remove('active');session=null;view=null;revision=-1;delay=0;showingOffline=false;
+  roomUrl(null);header();landing();window.scrollTo(0,0);
+}
+function newId() {
+  return typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
+}
+async function send(type,fields) {
+  const active=session;if(!active)throw new Error('ACCESS');
+  const body={action:{type,...fields},requestId:newId()};
+  const path='/api/rooms/'+active.code+'/action';
+  let data;
+  try {data=await request(path,{method:'POST',body,token:active.token});}
+  catch(e) {
+    if(e.message!=='NETWORK')throw e;
+    data=await request(path,{method:'POST',body,token:active.token});
+  }
+  if(session===active&&type!=='leave')accept(data);
+  return data;
+}
+async function act(type,fields={}) {
+  try{return await send(type,fields);}
+  catch(e){toast(t(e.message));await refresh();throw e;}
+}
+async function leave() {
+  try {const data=await send('leave',{});detach(!data.state);}
+  catch(e){toast(t(e.message));await refresh();}
+}
+function navigate(key) {
+  if(key==='guide')guide();
+  else if(key==='archive') guide('roles');
+  else if(view) {paintRoom();window.scrollTo(0,0);}
+  else if(!session){landing();window.scrollTo(0,0);}
+}
+document.addEventListener('click',e=>{
+  const target=e.target;
+  if(!(target instanceof Element))return;
+  if(!target.closest('.lang-wrap'))setMenu(false);
+  const nav=target.closest('[data-nav]');if(nav)navigate(nav.dataset.nav);
+  const role=target.closest('.role-tile');if(role)guide('roles',role.dataset.role);
+});
+byId('language').onclick=()=>setMenu(byId('language-menu').hidden);
+byId('language-menu').onclick=e=>{const b=e.target.closest('[data-lang]');if(b){setLanguage(b.dataset.lang);byId('language').focus();}};
+byId('brand').onclick=()=>navigate('lobby');
+byId('fullscreen').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch{toast(t('fullFail'));}};
+dialog.addEventListener('cancel',e=>{if(formBusy)e.preventDefault()});
+dialog.addEventListener('click',e=>{if(e.target===dialog&&!formBusy)dialog.close()});
+dialog.addEventListener('close',()=>{formMode=null;formBusy=false;formError='';});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')setMenu(false)});
+window.addEventListener('avalon:language',e=>setLanguage(e.detail));
+document.addEventListener('fullscreenchange',header);
+document.addEventListener('visibilitychange',()=>{if(session)refresh()});
+window.addEventListener('online',()=>{if(session)refresh()});
+header();landing();
+const restore=savedSeat(inviteAtLoad||store.get('active'));
+if(restore)resume(restore);
+else if(inviteAtLoad)openEntry('join',/^\d{6}$/.test(inviteAtLoad)?inviteAtLoad:'');
