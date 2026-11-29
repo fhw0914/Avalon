@@ -1,0 +1,19 @@
+.rt-round-board [data-lobby-seat], .rt-round-board [data-lobby-plaque] {cursor:pointer}
+.rt-round-board [data-lobby-seat]:disabled, .rt-round-board [data-lobby-plaque]:disabled {cursor:default}
+.rt-round-board button.rt-seat.empty:hover, .rt-round-board [data-lobby-seat]:focus-visible {border-color:#d3b785}
+.ls-ready {position:absolute;right:-3px;bottom:-4px;display:grid;place-items:center;width:13px;height:13px;border-radius:50%;color:#cee9cc;background:#293b2b;border:1px solid #7e977d;pointer-events:none}
+.rt-seat-tools.ls-tools, .ls-notice, .ls-controls {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.rt-seat-tools.ls-tools {justify-content:flex-end}
+.ls-tools > small {margin-inline-end:auto;color:var(--rt-muted,#c6bda9);font:400 .8rem/1.35 var(--sans,system-ui)}
+.ls-notice {justify-content:space-between;min-width:0;border-inline-start:2px solid #c7a368;background:#302b20;padding:6px 10px}
+.ls-notice > div:first-child {min-width:0;flex:1 1 12rem;overflow-wrap:anywhere}
+.ls-notice strong,.ls-notice small {display:block}
+.ls-notice strong {color:#f0e1bf;font-size:.91rem}
+.ls-notice small,.ls-controls > span {color:#cec1a7;font-size:.79rem}
+.ls-controls .rt-btn, .ls-tools .rt-btn {min-height:32px;padding:4px 10px}
+@media(max-width:600px) {
+  .ls-notice {align-items:flex-start}
+  .ls-tools > small {flex:1 1 100%}
+  .rt-seat-tools.ls-tools {justify-content:flex-start}
+  .ls-controls .rt-btn, .ls-tools .rt-btn {min-height:36px}
+}

@@ -80,16 +80,17 @@ const chapters = [
     title: pair('准备与秘密认人', 'Set up & learn your role'),
     paragraphs: [
       pair('房主选择 5–10 人、角色配置和可选规则，分享房间码或邀请链接。所有人准备后开始。系统随机指定首任队长，洗牌分配身份。仅查看自己的角色卡与系统允许的认人信息。所有人确认后进入组队。', 'Choose 5–10 seats, a line-up and any variants, then share the room code or invitation. When everyone is ready, the host starts. The game randomly selects the first Leader and deals secret roles. Read your own card and permitted information. Team building begins once everyone confirms.'),
-      pair('在“单人练习”输入昵称，选 5–10 人桌，其余座位自动补人机。游戏与存档在此浏览器中运行。和朋友使用不同设备时，选择“创建房间”并分享邀请。房主可以在等待室移动座位或随机排座。开局后即使重连或更换队长，座号也保持固定。', 'For Solo practice, enter a nickname and choose 5–10 seats. Bots fill the remaining seats and this browser runs and saves the game. To play across devices, create a room and share the invitation. The host can move or shuffle seats in the lobby. Once play begins, reconnecting or rotating the Leader preserves seat numbers.'),
+      pair('在“单人练习”输入昵称并选 5–10 人桌，其余座位自动补 AI，进度存于本机。多人联机请选择“创建房间”，分享邀请码。', 'For solo practice, enter a nickname and choose 5–10 seats. Bots fill the other chairs and this browser saves the game. To play across devices, create a room and share its invitation.'),
+      pair('大厅中点空位即可入座，点 AI 可直接换座。点一名真人可私下申请交换，待对方同意才会移动。发起者可以撤回，45 秒后申请失效。房主可移动 AI 或提议随机排座。随机排座须全体真人同意。开局后包括重连与托管在内，所有座号均锁定。', 'In the lobby, click an empty chair to move or a bot to trade places. Click a human to request a private swap. Seats change when they accept. You can withdraw a request and it expires after 45 seconds. The host can move bots or propose a shuffle. Every human must approve a shuffle. Once play starts, seats stay locked through reconnection and caretaker control.'),
       pair('本桌采用定制开局规则。刺客、莫甘娜、莫德雷德和普通爪牙私下看到其他非奥伯伦坏人队友的具体角色；经典实体规则只要求这些队友互认。奥伯伦与其他坏人双向隔离。梅林只知道除莫德雷德外的坏人阵营，包括奥伯伦。派西维尔看到外观相同的候选人，普通忠臣没有额外开局线索。', 'This table has a house rule. The Assassin, Morgana, Mordred and ordinary Minions privately learn the exact characters of other non-Oberon Evil allies. The classic tabletop reveal requires only mutual recognition. Oberon and the other Evil players cannot recognize one another. Merlin sees Evil loyalty only, including Oberon and excluding Mordred. Percival sees identically marked candidates. Loyal Servants receive no opening clues.'),
-      pair('查看“秘密身份确认”中的目标和名单，再点“我已确认身份”。对局中可打开“我的身份与已知信息”。圆桌的私密线索栏会列出你有权知道的座号和昵称。例如刺客点开私密队友标记，可查阅“3 号 Elian · 莫甘娜”这样的角色详情。派西维尔看到相同的候选标记；未启用莫甘娜时直接显示梅林。奥伯伦会看到双方无法互认的说明。点“暂时隐藏”收起线索栏及座位标记。', 'Read the objective and seat list in Private identity confirmation, then confirm your role. During play, reopen My role & information. The private clue banner lists permitted seats and names. For example, the Assassin can open a private ally marker to see a detail such as “Seat 3 · Elian · Morgana”. Percival sees identical candidate markers, or Merlin alone if Morgana is absent. Oberon sees an explanation of mutual isolation. Hide clues conceals both the banner details and the private seat markers.'),
+      pair('开局先在“秘密身份确认”中查看自己的角色、目标和线索。对局中点本人昵称旁的身份标签即可复查，包括依法可见的队友、候选人及本人的仙女查验记录。例如刺客可看到“3 号 Elian · 莫甘娜”。派西维尔看到相同的候选标记，无莫甘娜时直接看到梅林。', 'Read your role, objective and clues during private identity confirmation. During play, tap the role badge beside your own nickname to review known allies, candidates and your Lady inspections. An Assassin might see “Seat 3 · Elian · Morgana”. Percival sees equally marked candidates, or Merlin alone when Morgana is absent.'),
     ],
   },
   {
     title: pair('队长提名与全员投票', 'Propose a team & vote'),
     paragraphs: [
-      pair('队长先公开初始队伍，可以选自己。顺序模式从队长的下一席开始顺时针发言，队长最后总结。例如八人局由 4 号带队，5、6、7、8、1、2、3 号依次发言，最后回到 4 号。每到新队长都重新计算顺序。房主可以追加自由讨论。', 'The Leader proposes an initial team and may include themselves. In seat-turn mode, the clockwise neighbor speaks first and the Leader summarizes last. At an eight-seat table led by seat 4, seats 5, 6, 7, 8, 1, 2 and 3 speak before seat 4. The order follows each new Leader. The host can add open discussion.'),
-      pair('队长听完意见后可以调整名单，确认最终队伍才开始投票。自由讨论模式也有初选和最终确认。全员秘密投票后，在独立揭晓面板同时显示每人的投票及合计票数。默认停留 8 秒，可由房主在开局前更改。提前关闭自己的面板不会影响其他玩家；历史记录里可以重看。', 'After discussion, the Leader may revise the line-up. Final confirmation locks the team and opens the secret ballot in either discussion mode. Once everyone votes, the reveal panel shows individual ballots and totals together. It stays for eight seconds by default, configurable before play. Dismissing your own panel only affects your screen. You can reopen past votes from history.'),
+      pair('队长点圆桌座位选择初始队伍，可以选自己。公布后，从队长的下一席开始顺时针发言，由队长最后总结。例如八人局 4 号带队，5、6、7、8、1、2、3 号依次发言，最后回到 4 号。每次新提名均按当前队长重新排顺序。', 'The Leader selects seats on the table and may include themselves. When the initial team is announced, the Leader’s clockwise neighbor speaks first and the Leader summarizes last. At an eight-seat table led by seat 4, seats 5, 6, 7, 8, 1, 2 and 3 speak before seat 4. Each new proposal follows its own Leader.'),
+      pair('队长总结时可直接点圆桌调整队员，确认最终队伍后锁定名单并开始秘密表决。全员交齐后，面板一起揭晓每人的票和总数，默认停留 8 秒。收起自己的面板只影响本机，之后可在对局记录重看。', 'During the summary, the Leader can edit the line-up directly on the table. Confirming the final team locks it and starts the secret ballot. Once every vote is in, the reveal shows each ballot and the totals together for eight seconds by default. Dismissing the panel only affects your screen. You can revisit the vote in the game record.'),
       pair('赞成票必须严格超过半数。平票或赞成未过半，队伍即遭否决，队长顺时针移交，重新组队。连续五次否决，坏人立即获胜。组队通过后，否决计数清零。', 'Approval requires a strict majority. A tie or a majority against rejects the team and passes leadership clockwise for another proposal. Five consecutive rejections give Evil an immediate win. An approved team resets the rejection count.'),
     ],
   },
@@ -119,8 +120,15 @@ const chapters = [
   {
     title: pair('读圆桌与对局记录', 'Read the table & game record'),
     paragraphs: [
-      pair('桌边内侧的铭牌按顺时针显示座号，对应外侧的昵称。队长、当前发言者和任务队伍会高亮；麦克风与音量在语音区控制。房主只能在开局前调换座位。本局开始后，座号随玩家保留，包括掉线和托管期间。', 'Match the numbered plaque inside the table edge to the name directly outside it. Highlights identify the Leader, speaker and task team. Use the voice controls for microphones and volume. The host may rearrange seats before play. Once started, a player keeps the same number through disconnects and caretaker control.'),
+      pair('按顺时针看桌边铭牌与对应昵称。队长、当前发言者和任务队员各有标记。发言权高亮表示谁能开麦，额外的声音光效表示实际检测到音量。顶部显示进度，底部工具栏提供麦克风、扬声器、设置和本阶段操作。', 'Read the seat plaques and adjacent names clockwise. Marks identify the Leader, current speaker and Quest team. The turn highlight shows who has the floor. A separate pulse shows detected sound. Game progress is above the table. Microphone, speaker, settings and current actions are in the bottom toolbar.'),
       pair('桌面右侧的对局记录可折叠、调宽并独立滚动。手机上点“对局记录”打开底部抽屉。按任务和组队次数查找记录；点总览中的一行，可以查看当时的队长、初始与最终队伍、每个人的公开选票及票数。任务只列匿名牌数、结果和比分。聊天也能在记录中回看。湖中仙女的真实查验结果始终只供查验者查看。', 'On desktop, the game record stays beside the table and can be resized, collapsed and scrolled independently. On mobile, open the game record drawer. Find a Quest and proposal attempt, then open its overview row to see the Leader, initial and final teams, each revealed vote and the tally. Quest entries contain anonymous card totals, outcome and score. Chat has its own view. Only the Lady examiner learns the inspected player’s actual loyalty.'),
+    ],
+  },
+  {
+    title: pair('真人语音与文字发言', 'Voice and text turns'),
+    paragraphs: [
+      pair('大厅和终局复盘可以自由交流。组队时只有队长可以说话或发文字。顺序发言时仅当前座位可以发送，其他人收听。认人、投票、任务出牌、投票与任务揭晓、仙女查验期间暂停发言。刺杀时坏人（包括奥伯伦）可私下讨论，好人看不到该频道的名单、消息或活动。', 'Everyone can talk in the lobby and postgame review. During initial and final selection only the Leader can speak or type. During clockwise discussion the current seat has the floor and the others listen. Identity confirmation, voting, Quest cards, both reveals and Lady inspections are silent. At assassination, Evil including Oberon may confer privately. Good players receive none of the channel’s membership, messages or activity.'),
+      pair('在底部语音栏加入后可以只听。要说话时先授权开麦。可在设置中选设备、测试音量或调整你听到的各位玩家音量。手动静音会保留。网络不通或没有麦克风时，可以在自己的发言轮次打字，并照常阅读公开记录。', 'Join using the bottom voice bar to listen. Enable and authorize your microphone when you want to speak. Settings let you choose an input, test audio and adjust the volume of each remote voice on your device. Manual mute persists. If audio is unavailable, type on your turn and continue reading the public record.'),
     ],
   },
   {
@@ -165,7 +173,7 @@ const variants = [
   {
     title: pair('发言与投票时限', 'Discussion & voting timers'),
     paragraphs: [
-      pair('房间可以关闭或开启发言与投票倒计时。倒计时仅提醒节奏；结束时不会代替玩家投票、交牌或结束对局。每位玩家可独立调整语言、音效和动画。', 'The room can turn discussion and voting timers on or off. A timer is a pacing aid. Expiry never casts a vote, submits a card or ends the game. Each player chooses their own language, sound and animation preferences.'),
+      pair('每人发言默认不限时。点“结束我的发言”交给下一席。房主可在大厅设置 5–300 秒的发言时限，到时自动交棒。AI 按同样的顺序发言。语音播放可在结束、跳过、断线或等待超时后交棒。投票与任务交牌始终需要玩家或托管 AI 自己提交。', 'Turns are untimed by default. Select End my turn to pass the floor. The host may choose a 5–300 second limit in the lobby. Expiry advances the turn. Bots speak in the same order, with playback completion, skip, disconnection and timeout handling. Each ballot or Quest card still requires a choice from its player or caretaker.'),
     ],
   },
 ];
