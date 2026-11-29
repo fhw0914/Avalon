@@ -2,7 +2,7 @@
 
 **[Play on GitHub Pages](https://fhw0914.github.io/Avalon/)** · [Alternate game URL](https://avalon-round-table-online.surprisingharp8.chatgpt.site) · [GitHub repository](https://github.com/fhw0914/Avalon)
 
-The published Pages site has passed live room creation and cross-origin joining. Both entry points share a game backend. Return with the same URL, browser and device to recover your seat.
+Both entry points share the multiplayer backend. Return to the same URL in the same browser on the same device to recover your online seat or local practice save.
 
 [简体中文](README.md)
 
@@ -10,21 +10,36 @@ A table has five to ten seats. Play with friends on separate devices or fill ope
 
 Screens from the working game: [Chinese lobby](public/screenshots/lobby.jpg) · [English mobile lobby](public/screenshots/mobile-lobby.jpg) · [Five seats](public/screenshots/waiting-room.jpg) · [Mobile gameplay](public/screenshots/mobile-game.jpg) · [Final reveal](public/screenshots/endgame.jpg).
 
-## Solo practice and room audio
+## Choose a table
 
-Create a five-seat room, fill the four open seats with bots, mark yourself ready, and start. For a mixed game, let friends join first, then fill the remaining seats. Normal difficulty is the default. Hosts can set difficulty and personality per bot.
+| Home screen action | How to play |
+| --- | --- |
+| **Solo practice** | Enter a nickname, choose 5–10 seats, and ready up. Bots fill the other seats. The browser runs the game and saves it in IndexedDB. After refreshing, use **Resume solo practice**. |
+| **Create room** | Play across devices. Share the six-digit code or invite link with friends. Once the humans have joined, the host can fill empty seats with bots. |
+| **Join room** | Enter a room code or follow an invitation and take a seat with your own nickname. Each player chooses their own display language. |
 
-Join room audio to listen, then enable your microphone to talk. Each listener can adjust or mute an individual player. Headphones help when several people speak at once. Hosts can choose open discussion or timed turns with an early-finish button. Quest execution and Lady inspections pause voice. At assassination, only Evil seats can enter their private discussion.
+Normal is the default bot difficulty. The host can choose individual profiles, including a quiet personality that passes when it has little to add. Clearing the browser’s site data removes its local practice save. Multiplayer roles, ballots and outcomes are validated by the game server.
 
-Choose text, text with read-aloud, or interactive bot speech in the lobby. Read-aloud plays new lines on supported browsers. Each listener can mute all bots or individual voices. Interactive mode lets a consenting player dictate, review, and send a public message. Browser dictation may use the browser vendor’s online service. Transcription is off by default.
+## Playing a round
 
-[Voice setup, bot strategy, fairness and costs](docs/voice-ai.md) · [Simulation summary (CSV)](docs/simulation/by-difficulty.csv)
+1. The host chooses the player count, line-up and variants and can move or shuffle players before everyone readies up. Once the game starts, seat numbers stay fixed. Leadership passes clockwise.
+2. **Private identity confirmation** shows your character, objective and lawful opening information. Confirm your role. Team selection begins after every seat has confirmed.
+3. The Leader publishes an **initial team**. In seat-turn mode, discussion starts at the Leader’s clockwise neighbor. With eight players and seat 4 leading, seats 5, 6, 7, 8, 1, 2 and 3 speak before seat 4 summarizes. The host can allow extra open discussion. Free discussion also uses an initial proposal and final confirmation.
+4. The Leader can change the line-up before **confirming the final team**. Everyone votes in secret on that locked team. The votes flip together and the reveal panel stays for eight seconds by default. Closing your own panel affects only your screen. A strict majority approves the proposal. A tie rejects it. Rejection passes leadership. Five consecutive rejections give Evil an immediate win.
+5. The Quest reveal gives the participants, anonymous card totals, failure threshold and score. With 7–10 players, Quest IV needs two Fail cards. Three successes send play to assassination. Correctly identifying Merlin or failing three Quests wins for Evil.
 
-## Playing
+**Find your opening clues again.** The *Private to you* banner and matching seat markers show your own information. For example, the Assassin sees Evil allies except Oberon without learning their individual characters. Oberon and the other Evil players cannot recognize one another. Merlin sees Oberon but cannot see Mordred. Percival sees identically marked Merlin candidates, or Merlin alone if Morgana is absent. An ordinary Loyal Servant starts without extra information. Hide the clues temporarily or reopen **My role & information** at any time during play.
 
-Enter a nickname, take a seat and mark yourself ready. Once the room reaches its configured size, the host starts the game. Check and confirm your private character information. The first Leader proposes a team and everyone votes. Good needs three successful Quests and must survive the Assassin's guess. Evil wins with three failed Quests, five consecutive rejected teams in one round or a successful assassination.
+Online seats stay reserved during a game. If enabled before the game, a Normal caretaker can take over after a disconnect. Returning to the same browser and origin restores control of the same role and preserves submitted decisions.
 
-Seats stay reserved during a game. Return using the same browser and its saved site data after a disconnect. If the host enabled takeover before the game, a Normal bot can play for the seat after the grace period. Reconnecting returns control of the same role and preserves all submitted choices. Use the in-game guide for role descriptions, voting thresholds and Quest sizes.
+## Hear the bots, ask a question, or talk with friends
+
+- Select **Text and speech** or **Interactive voice** in room settings. On each listening device, press **Enable AI voices** once and use **Test audio**. New turns are spoken in order with matching English or Mandarin subtitles. Pause, skip, replay, or adjust and mute individual seats. The client uses an on-device voice for the selected language when available. Otherwise it loads a bundled speech engine and dictionary and synthesizes audio on the device.
+- Try typing “Seat three, why did you reject my team last round and now include me?” The bot can check the actual public ballot and compare team lists when it next has a legal turn. In Interactive voice, a compatible browser can transcribe your own microphone after you consent. Review and send the draft to share the text. Recognition may require connectivity and may pass audio to the browser vendor. If permission or recognition is unavailable, type the question. The game does not record audio.
+- Join the voice panel in an online room for live human conversation. You can listen without transmitting or adjust individual voices. Identity confirmation, Quest card submission and Lady inspections pause transmission. Team voting pauses it by default. Only Evil seats can join the assassination channel.
+- After resources load, solo gameplay and saves run on the device. Built-in bot decisions and English/Mandarin speech synthesis incur no per-turn AI or TTS charges. Multiplayer Worker calls, database use, asset downloads and optional TURN relay traffic remain subject to their providers’ quotas and network conditions.
+
+[Question examples and interpretation limits](docs/dialogue.md) · [Voice, strategy and costs](docs/voice-ai.md) · [Simulation and reproduction](docs/simulation/README.md)
 
 | Area | Included |
 | --- | --- |
@@ -37,14 +52,15 @@ Seats stay reserved during a game. Return using the same browser and its saved s
 
 ## Local development
 
-Use Node.js 24. From the project directory run:
+Use Node.js 24 or later. Install the locked dependencies from the project directory before running the game.
 
 ```sh
+npm ci
 npm test
 npm start
 ```
 
-Open `http://localhost:8787`. The local server uses Node's bundled SQLite, storing data in `.data/avalon.sqlite`. To change the port use `node server/local.mjs --port 9090`. Devices on the same LAN can use the host computer's IP and port when its firewall permits incoming connections. Static-only hosting needs a separately configured API.
+`npm start` prepares the English and Mandarin speech assets automatically. Open `http://localhost:8787`. The local server uses Node's bundled SQLite, storing data in `.data/avalon.sqlite`. To change the port use `node server/local.mjs --port 9090`. Devices on the same LAN can use the host computer's IP and port when its firewall permits incoming connections. Use HTTPS for microphone access from another device. Static-only hosting needs a separately configured API.
 
 ## Updating the running site
 
@@ -58,6 +74,8 @@ Open `http://localhost:8787`. The local server uses Node's bundled SQLite, stori
 2. Use a maintainer account that can commit workflows to create the dedicated `gh-pages` branch. Its root needs the contents of `public/`, `.nojekyll` and the exact `.github/workflows/publish.yml` from `main`. For a new repository without this branch, run the following commands in a clean `main` checkout.
 
    ```sh
+   npm ci
+   node scripts/prepare-speech.mjs
    git worktree add --orphan -b gh-pages ../avalon-pages
    cp -R public/. ../avalon-pages/
    mkdir -p ../avalon-pages/.github/workflows
@@ -93,4 +111,4 @@ Open `http://localhost:8787`. The local server uses Node's bundled SQLite, stori
 
 The public UI, translations and art live in `public/`. Rule changes belong in `server/game.mjs`, the tests and both versions of the in-game guide. `server/api.mjs` handles authenticated views and writes. Run `npm test` after each change. For browser coverage, run the Playwright scenario under `test/browser/` against a running test deployment. It creates a real game. The **Browser acceptance** GitHub Actions workflow runs that scenario against an ephemeral database and captures desktop and mobile screenshots.
 
-Apply new, versioned database migrations before deploying compatible Worker code. Push the matching UI after the backend is ready. Diagnose failed deployments using GitHub Actions logs, Cloudflare Worker deployments and D1 usage metrics. See [verification results](docs/test-results.md), [architecture](docs/architecture.md), [free quotas and usage](docs/operations.md), [asset credits](docs/credits.md) and the [MIT license](LICENSE).
+Apply new, versioned database migrations before deploying compatible Worker code. Push the matching UI after the backend is ready. Diagnose failed deployments using GitHub Actions logs, Cloudflare Worker deployments and D1 usage metrics. See [verification results](docs/test-results.md), [architecture](docs/architecture.md), [free quotas and usage](docs/operations.md), [asset credits](docs/credits.md) and the [MIT license](LICENSE) for the original project code. The bundled Spellophone and eSpeak NG speech components carry their own open-source licenses.

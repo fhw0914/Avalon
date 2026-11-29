@@ -114,7 +114,7 @@ async def run(url):
             await perform(page, 'ready')
             dealt = await perform(page, 'start')
             assert dealt['phase'] == 'reveal' and dealt['private']['role']
-            await control(page, 'showCard').click()
+            await expect(page.locator('dialog[open] .rt-knowledge')).to_be_visible()
             await expect(page.locator('.rt-character')).to_be_visible()
             await page.locator('dialog[open] [data-room-action="language"]').click()
             await expect(page.locator('html')).to_have_attribute('lang','en')

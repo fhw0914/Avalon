@@ -163,25 +163,14 @@ test('Evil teammates can debate Merlin after the third success; the same guess i
   v.chat=[];
   assert.deepEqual(assessBot(v,expert).players,withPrivate);
 });
-test('every role can use each approach, so public phrasing is not a hidden-role fingerprint',()=>{
-  const r=roomFor(), target=r.players[0].id;
+test('every role may use the same publicly grounded team argument without revealing its opening sight',()=>{
+  const r=roomFor(), lines=new Set(), team=r.players.slice(1,4).map(p=>p.id);
   for(const p of r.players){
+    r.leaderId=p.id;
     const v=viewRoom(r,p.id);
-    v.leaderId=target;
-    const styles=new Set();
-    for(let i=0;i<8;i++){
-      // Selection includes proposed subject, a shared-approach draw and final line.
-      let calls=0;
-      const rng=()=>{
-        calls++;
-        if(calls===v.players.length)return (i+.2)/8;
-        if(calls===v.players.length+1)return .45;
-        return .4;
-      };
-      const text=botSpeech(v,{difficulty:'hard',personality:'analytical',rng});
-      styles.add(text.en.replace(/seat \d+/gi,'seat X'));
-      assert.ok(text.zh.length && text.en.length<300);
-    }
-    assert.equal(styles.size,8);
+    const text=botSpeech(v,{difficulty:'hard',personality:'analytical',intent:'initial',team,rng:()=>.5});
+    lines.add(text.en);
+    assert.ok(text.zh.length && text.en.length<300);
   }
+  assert.equal(lines.size,1);
 });

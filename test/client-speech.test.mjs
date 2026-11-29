@@ -5,7 +5,7 @@ import {canDictate, createRoomSpeech} from '../public/room-speech.js';
 function environment() {
   const win=new EventTarget(), doc=new EventTarget();
   doc.documentElement={dataset:{}}; doc.hidden=false;
-  const spoken=[], outcomes=[], errors=[];
+  const spoken=[], outcomes=[], errors=[], actions=[];
   let recognizer=null, cancelled=0;
   class Recognition {
     constructor(){recognizer=this;}
@@ -16,8 +16,8 @@ function environment() {
   win.SpeechRecognition=Recognition;
   win.SpeechSynthesisUtterance=class {constructor(text){this.text=text}};
   win.speechSynthesis={
-    getVoices:()=>[{lang:'zh-CN'}, {lang:'en-AU'}, {lang:'en-US'}],
-    speak:u=>spoken.push(u), cancel:()=>cancelled++
+    getVoices:()=>[{lang:'zh-CN',localService:true}, {lang:'en-AU',localService:true}, {lang:'en-US',localService:true}],
+    speak:u=>{spoken.push(u);u.onstart?.();}, cancel:()=>cancelled++,pause(){},resume(){}
   };
   let state={lang:'en',read:true,muted:[],view:{
     code:'012345',gameId:'round',phase:'propose',phaseId:'proposal',me:'person',
@@ -26,37 +26,37 @@ function environment() {
     voice:{epoch:'proposal-public',channel:'public',canSend:true,endsAt:null,speakerId:null},chat:[]
   }};
   const speech=createRoomSpeech({win,doc,getState:()=>state,
-    onResult:(...result)=>outcomes.push(result),onError:e=>errors.push(e)});
+    onResult:(...result)=>outcomes.push(result),onError:e=>errors.push(e),onAction:(key,params)=>actions.push({key,...params})});
   const line=(id,extra={})=>({
     id,playerId:'bot',botSpeech:true,channel:'public',phaseId:state.view.phaseId,
     epoch:state.view.voice.epoch,bilingual:{en:'Check their votes.',zh:'看看他们的投票。'},at:Date.now(),...extra
   });
-  return {win,doc,state,speech,spoken,outcomes,errors,line,get recognizer(){return recognizer},get cancelled(){return cancelled}};
+  return {win,doc,state,speech,spoken,outcomes,errors,actions,line,get recognizer(){return recognizer},get cancelled(){return cancelled}};
 }
-test('new bilingual bot speech uses local voices; history and unpermitted messages stay silent',t=>{
+test('new bilingual bot speech uses local voices; history and unpermitted messages stay silent',async t=>{
   const e=environment();t.after(()=>e.speech.destroy());
   e.state.view.chat.push(e.line('archive'));
-  e.speech.update(); assert.equal(e.spoken.length,0);
+  e.speech.update(); await e.speech.enable();assert.equal(e.spoken.length,0);
   e.state.view.chat.push(e.line('evil',{channel:'evil'}),e.line('stale',{phaseId:'old'}),e.line('live'));
-  e.speech.update();
+  e.speech.update();await Promise.resolve();
   assert.equal(e.spoken.length,1);assert.equal(e.spoken[0].text,'Check their votes.');assert.ok(e.spoken[0].voice.lang.startsWith('en'));
   e.spoken[0].onend();
-  e.state.lang='zh';e.state.view.chat.push(e.line('another'));e.speech.update();
+  e.state.lang='zh';e.state.view.chat.push(e.line('another'));e.speech.update();await Promise.resolve();
   assert.equal(e.spoken[1].text,'看看他们的投票。');assert.equal(e.spoken[1].lang,'zh-CN');
   e.speech.update();assert.equal(e.spoken.length,2);
   e.state.view.phaseId='ballot';e.state.view.voice={channel:'off',epoch:'ballot-off',canSend:false};
   e.speech.update();assert.equal(e.cancelled,1);
 });
-test('per-bot mute, speaker mute, closed turns and expired audio permission silence synthesis',t=>{
+test('per-bot mute, speaker mute, closed turns and expired audio permission silence synthesis',async t=>{
   const e=environment();t.after(()=>e.speech.destroy());
-  e.speech.update();e.state.muted=['bot'];e.state.view.chat.push(e.line('a'));e.speech.update();
+  e.speech.update();await e.speech.enable();e.state.muted=['bot'];e.state.view.chat.push(e.line('a'));e.speech.update();
   e.state.muted=[];e.doc.documentElement.dataset.speakerMuted='true';e.state.view.chat.push(e.line('b'));e.speech.update();
   e.doc.documentElement.dataset.speakerMuted='false';e.state.view.voice.speakerId='person';e.state.view.voice.endsAt=Date.now()+5000;
   e.state.view.chat.push(e.line('c'));e.speech.update();
   e.state.view.voice.speakerId='bot';e.state.view.voice.endsAt=Date.now()-1;e.state.view.chat.push(e.line('d'));e.speech.update();
   e.state.view.voice.endsAt=Date.now()+5000;e.state.freshUntil=Date.now()-1;e.state.view.chat.push(e.line('e'));e.speech.update();
   assert.equal(e.spoken.length,0);
-  e.state.freshUntil=Date.now()+5000;e.state.view.chat.push(e.line('f'));e.speech.update();assert.equal(e.spoken.length,1);
+  e.state.freshUntil=Date.now()+5000;e.state.view.chat.push(e.line('f'));e.speech.update();await Promise.resolve();assert.equal(e.spoken.length,1);
   e.win.dispatchEvent(new CustomEvent('avalon:speakerMute',{detail:{muted:true}}));assert.equal(e.cancelled,1);
 });
 test('recognition is dormant until explicit start; only reviewable text returns, never an automatic post',t=>{
@@ -90,4 +90,55 @@ test('unsupported recognition and disabled room modes leave keyboard chat availa
   e.state.view.chat.push(e.line('text'));e.speech.update();assert.equal(e.spoken.length,0);
   e.state.view.settings.botSpeech='interactive';e.state.view.voice.endsAt=Date.now()-5;
   assert.equal(canDictate(e.state.view),false);
+});
+test('room audio opt-in, real completion acknowledgement, pause, replay, skip and per-seat gain',async t=>{
+  const e=environment();t.after(()=>e.speech.destroy());
+  e.speech.update();e.state.view.chat.push(e.line('before'));e.speech.update();
+  assert.equal(e.spoken.length,0);
+  await e.speech.enable();assert.deepEqual(e.actions[0],{key:'setPlayback',enabled:true});
+  e.speech.setVolume('bot',.45);
+  e.state.view.chat.push(e.line('playing'));e.state.view.playback={messageId:'playing',needsAck:true};
+  e.speech.update();await Promise.resolve();assert.equal(e.spoken[0].volume,.45);
+  assert.equal(e.speech.status.phase,'speaking');assert.equal(e.speech.status.subtitle,e.spoken[0].text);
+  e.speech.pause();e.speech.update();assert.equal(e.speech.status.phase,'paused');
+  assert.equal(e.actions.filter(x=>x.key==='playbackAck').length,0);
+  e.speech.resume();e.spoken[0].onend();await Promise.resolve();
+  assert.deepEqual(e.actions.at(-1),{key:'playbackAck',messageId:'playing',phaseId:'proposal'});
+  e.state.view.playback=null;e.state.view.voice.epoch='another-public-turn';e.speech.update();
+  e.speech.replay();await Promise.resolve();assert.equal(e.speech.status.kind,'replay');assert.equal(e.spoken.length,2);
+  e.speech.skip();e.speech.setMuted('bot',true);
+  e.state.view.chat.push(e.line('muted'));e.state.view.playback={messageId:'muted',needsAck:true};
+  e.speech.update();await Promise.resolve();
+  assert.equal(e.spoken.length,2);assert.equal(e.actions.at(-1).messageId,'muted');
+  e.state.view.playback=null;e.state.view.voice.channel='off';e.speech.update();assert.equal(e.speech.status.canReplay,false);
+});
+test('a backgrounded or paused listener does not acknowledge a scheduled line before hearing it',async t=>{
+  const e=environment();t.after(()=>e.speech.destroy());e.speech.update();await e.speech.enable();
+  e.state.view.chat.push(e.line('word'));e.state.view.playback={messageId:'word',needsAck:true};e.speech.update();await Promise.resolve();
+  e.doc.hidden=true;e.doc.dispatchEvent(new Event('visibilitychange'));assert.equal(e.speech.status.phase,'paused');
+  assert.ok(!e.actions.some(x=>x.key==='playbackAck'));
+  e.doc.hidden=false;e.doc.dispatchEvent(new Event('visibilitychange'));assert.equal(e.speech.status.phase,'speaking');
+  e.speech.skip();assert.equal(e.actions.at(-1).messageId,'word');
+});
+test('opening and final leader speeches with no countdown still play and wait for completion',async t=>{
+  const e=environment();t.after(()=>e.speech.destroy());e.speech.update();await e.speech.enable();
+  for(const stage of ['initialTeam','finalTeam']){
+    e.state.view.phase=e.state.view.phaseId=stage;
+    e.state.view.voice={channel:'public',canSend:false,speakerId:'bot',epoch:stage,endsAt:null};
+    e.state.view.chat.push(e.line(stage));e.state.view.playback={messageId:stage,needsAck:true};
+    e.speech.update();await Promise.resolve();assert.equal(e.speech.status.messageId,stage);
+    e.spoken.at(-1).onend();assert.equal(e.actions.at(-1).messageId,stage);
+  }
+});
+test('remote OS voices and incompatible languages never receive the sentence; a failed renderer offers a retry',async t=>{
+  const e=environment();t.after(()=>e.speech.destroy());
+  e.win.speechSynthesis.getVoices=()=>[{lang:'en-AU',localService:false}, {lang:'zh-HK',name:'Cantonese',localService:true}];
+  e.speech.update();assert.equal(e.speech.supportsRead,false);assert.equal(await e.speech.enable(),false);
+  assert.equal(e.spoken.length,0);
+  e.state.lang='zh';assert.equal(e.speech.supportsRead,false);
+  e.win.speechSynthesis.getVoices=()=>[{lang:'zh-CN',localService:true}];
+  e.win.speechSynthesis.speak=utterance=>{utterance.onerror({error:'synthesis-failed'});};
+  assert.equal(await e.speech.enable(),true);e.state.view.chat.push(e.line('fail'));e.speech.update();
+  await Promise.resolve();await Promise.resolve();assert.equal(e.speech.status.enabled,false);
+  assert.deepEqual(e.errors,['ttsFailed']);assert.equal(e.actions.at(-1).enabled,false);
 });

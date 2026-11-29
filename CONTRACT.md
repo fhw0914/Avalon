@@ -2,6 +2,33 @@
 
 The authority lives in `server/game.mjs`. Times are milliseconds. Public seat IDs are strings assigned by the server (not credentials). All engine functions are synchronous. An invalid action throws an Error whose `code` is the stable localization key. Never send the persisted state over the network.
 
+## Current room protocol, version 2
+
+New rooms expose `flowVersion:2`. Tables already playing on the previous protocol retain their original game state and action names. Rematch upgrades them after the last game. The initial team, final team and simultaneous result displays are persisted server phases. The UI can hide a result locally without changing the shared clock.
+
+| Phase | Authorized action and transition |
+| --- | --- |
+| lobby | `moveSeat {target,seat}` swaps with the destination or fills an empty seat. `shuffleSeats` randomly seats the current roster. Both are host-only and clear human readiness. Empty positions are the missing integers in 1 through capacity. |
+| reveal | A player's own projection includes their role, faction, known seat IDs and clue type. Every seat sends `confirm` before the first initial team. |
+| initialTeam | The leader can `draft {quest,team}`, explain the proposal, then submit `initialTeam {quest,team}`. Submission requires exactly the Quest's team size. |
+| discussion | Default sequential play starts clockwise after this proposal's leader. Each nonleader uses `endVoiceTurn {epoch}`, or the turn expires. In free mode, the leader uses `finishDiscussion`. |
+| freeDiscussion | Optional extra free discussion follows sequential turns when `extraDiscussion` is true. The leader uses `finishDiscussion`. |
+| finalTeam | The leader summarizes and may change members using `draft`. The chosen Quest is fixed. The leader submits `finalTeam {quest,team}` to lock the ballot. |
+| vote | Every seat casts a sealed vote on the same final team. The last vote enters `voteReveal`. |
+| voteReveal | The public record displays individual votes, totals, team and leader, the attempt, rejection count and next stage. Expiry starts the mission, passes the captaincy to a new initial proposal, or awards the fifth-rejection win. |
+| mission | Team members submit private cards. On the last submission the engine erases individual cards and enters `missionReveal`. |
+| missionReveal | Anonymous counts, failure threshold, score and the upcoming stage remain visible until expiry. The next stage may be a new initial team, Lady check, assassination or game end. |
+
+Phase-sensitive actions carry the current opaque `phaseId`. Speaking turns also require the currently issued voice epoch. A free discussion never enables voting directly. In sequential play the captain's final summary uses `finalTeam` with its own phase ID and speaking grant. Voting and mission rules, optional variants, room authentication and the public HTTP response envelope remain compatible.
+
+- `discussion` contains `order` (the leader is last), `speakerId`, `nextSpeakerId`, `completed`, and the current seat's `endsAt`. Muting the voice transport does not change this game order. The array is recomputed after each rejected proposal and when a new Quest begins.
+- `players[].seat` is an absolute seat number. In-game numbers survive reconnects, language changes and temporary AI control. `private.knownType` is one of `none`, `evilAllies`, `visibleEvil`, `merlinCandidates`, or `merlin`. The latter applies to Percival when Morgana is absent. Known seat IDs are always ordered by seat.
+- Each attempt exposes `attemptId`, `attempt`, `initialTeam` and `team`. History records include the attempt ID as `id`, both rosters, the vote map, yes/no totals, verdict and subsequent stage. A mission record for the same attempt uses the same ID, its anonymous success/failure counts, threshold, cumulative good/evil score and next captain. `reveal` is the appropriate record with `kind` and an absolute `endsAt` only during the matching reveal phase.
+- New rooms default to sequential discussion and bot speech mode `tts`. New settings include `extraDiscussion` (default false) and `revealSeconds` (2–30, default 8). The additional independent bot personality is `quiet`. Mobile operating systems and browsers can require a user gesture to enable audible playback.
+- Each human registers automatic narration via `setPlayback {enabled:boolean}`. The projection echoes `private.playbackEnabled`. During a bot line, authorized listeners receive `playback:{messageId,speakerId,channel,needsAck,endsAt}`; other channels do not receive the gate. An enrolled listener sends `playbackAck {phaseId,messageId}` on completion, skip, or an explicit failure. Each listener releases only their own seat. Live unfinished audio holds a sequential turn or stage even after the display timer expires. Stale sessions cease holding at the presence timeout. A 120-second upper bound covers stalled audio clients. Explicitly disabling playback removes only that listener's pending wait.
+- Public chat may carry `seat`, `phaseId`, `attemptId`, and a bot's `replyTo` referencing a human message. Evil assassination chat and narration are independently filtered before transport and before a bot receives its observation.
+- The Worker or practice runtime calls `advanceBots(room,now)` on its normal state refresh. This also advances pure-human speaker and result timers. `advanceClock(room,now)` is the synchronous authority for persisted time transitions. Server callers persist changes under the same room revision as other actions.
+
 ## Engine adapter
 - `createRoom(code, playerId, nickname, options = {}, now = Date.now()) => room`
 - `joinRoom(room, playerId, nickname, now = Date.now())` mutates in place, lobby only
@@ -10,7 +37,7 @@ The authority lives in `server/game.mjs`. Times are milliseconds. Public seat ID
 - `touchPlayer(room, playerId, now = Date.now())` refreshes presence and reclaims a temporarily delegated human seat. Active player cutoff 35 seconds. Refresh from a successfully authenticated fetch/heartbeat.
 - `QUEST_SIZES` maps 5..10 to arrays. `getDeck(settings)` returns the role IDs for an accepted configuration. `faction(role)` returns good/evil.
 
-## Public player-specific view
+## Shared player-specific view (V1 phase example)
 ```
 {
  code, hostId, me, phase, phaseId, phaseSince, gameId,
@@ -29,7 +56,7 @@ The authority lives in `server/game.mjs`. Times are milliseconds. Public seat ID
 ```
 Private role/faction are null before starting. `me` is an ID. Phases: lobby, reveal, propose, vote, mission, lady, assassinate, ended. `quest` is 1..5. `team` reflects the current public draft. `ending`: fiveRejections / threeFails / merlinFound / merlinSafe. `gameId` is regenerated on every start. For each phase-sensitive action include the current `phaseId` (opaque string); this blocks stale actions from earlier votes/Quests, even after a round trip or reconnect.
 Roles: merlin, percival, loyal, assassin, morgana, mordred, oberon, minion. Presets: basic, recommended, custom; `customRoles` contains optional unique role IDs (percival/morgana/mordred/oberon). Base includes merlin + assassin, with ordinary roles filling remaining slots. Settings may be supplied as a partial object. Changing settings clears ready state. Everyone including host must be ready. Recommended variants can be combined; with Targeting the Lady activates after the second/third/fourth *completed* Quest.
-## Action objects
+## Shared actions and V1 proposal actions
 ```
 {type:'ready',ready:boolean}
 {type:'settings',settings:{...}}
@@ -72,7 +99,7 @@ The configured base URL is an origin. All routes are under `/api` and use JSON.
 
 A successful response contains `{voice, peers:[{id,clientId}], signals:[{id,from,fromClient,key,kind,data}]}`. `config:true` requests `iceServers`. `leave:true` removes only the specified client/epoch. A message retry reuses its key. Unavailable/replaced recipient instances get no delivery. Only opted-in humans in the same room, epoch and permitted audience can receive peer IDs or addressed SDP/ICE. The game state and ordinary chat never list enrolled voice clients. Close every old peer connection and detach its tracks on epoch, seat, or session change and on access revocation. A rejected epoch returns STALE_PHASE.
 
-Epochs rotate at game phase changes and sequential speaker changes. Lobbies and completed games allow free discussion. Voting is silent by default. In sequential proposals the speaker can connect to listeners, listeners cannot connect to each other, and receivers play only audio from their permitted sender. Bots can take timed turns through the text/TTS system and have no microphone sessions. The last timed turn opens free discussion; `endVoiceTurn` can advance the clock early. Private assassination discussion includes only evil human seats including Oberon. Server eligibility ends on a phase transition, a kick or enrollment replacement. Audio travels through browser WebRTC connections directly or through the operator's relay. The signaling service accepts one audio media section and stores no audio. ICE/SDP entries expire after 90 seconds and are removed in bounded sweeps on active signaling. A voice presence lease lasts 20 seconds.
+Epochs rotate at game phase changes and sequential speaker changes. Lobbies and completed games allow free discussion. Voting is silent by default. In sequential proposals the speaker can connect to listeners, listeners cannot connect to each other, and receivers play only audio from their permitted sender. Bots can take timed turns through the text/TTS system and have no microphone sessions. On V1 the last timed turn opens free discussion; `endVoiceTurn` can advance the clock early. Private assassination discussion includes only evil human seats including Oberon. Server eligibility ends on a phase transition, a kick or enrollment replacement. Audio travels through browser WebRTC connections directly or through the operator's relay. The signaling service accepts one audio media section and stores no audio. ICE/SDP entries expire after 90 seconds and are removed in bounded sweeps on active signaling. A voice presence lease lasts 20 seconds.
 
 The optional environment values STUN_URLS and TURN_URLS are comma-separated WebRTC URLs. TURN_SHARED_SECRET is server-only and yields temporary 1-hour coturn REST credentials. Without a configured relay the public STUN server helps establish direct connections. Peers behind restrictive NAT, firewalls, or UDP-blocking networks may need TURN TCP/TLS. GitHub Pages can access the HTTPS API under the existing allowed-origin policy.
 
@@ -103,4 +130,4 @@ The bot scheduler runs on authenticated room-state polls. Each decision receives
 
 Bot chat records contain `botSpeech:true`, `bilingual:{zh,en}`, `text`, `channel`, `phaseId` and the voice `epoch`. Evil discussion is separately stored and only appears in evil players' projected chat during assassination. Public bot speakers use a bounded number of lines per proposal and can answer directly addressed questions. Bot-led teams appear in the public draft before the vote. System messages botTookOver and humanReturned identify the seat using playerId and name.
 
-Each seat receives `voice:{channel,epoch,mode,canSend,speakerId,endsAt}`. The sequential speaker can use `{type:'endVoiceTurn',epoch,phaseId}`. Drafting is allowed during the speaking queue. Final submission waits until the queue ends. Bot speakers obey the same clock. Dictated chat requires interactive mode and `{type:'chat',dictated:true,text,phaseId,epoch,channel:'public'}` under the current public speaking grant. Ordinary text chat in the private assassination channel uses `channel:'evil'` and requires evil faction membership.
+Each seat receives `voice:{channel,epoch,mode,canSend,speakerId,endsAt}`. The sequential speaker can use `{type:'endVoiceTurn',epoch,phaseId}`. On V1, drafting is allowed during the speaking queue. Final submission waits until the queue ends. Bot speakers obey the same clock. Dictated chat requires interactive mode and `{type:'chat',dictated:true,text,phaseId,epoch,channel:'public'}` under the current public speaking grant. Ordinary text chat in the private assassination channel uses `channel:'evil'` and requires evil faction membership.

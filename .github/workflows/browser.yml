@@ -1,7 +1,7 @@
 name: Browser acceptance
 on:
   push:
-    branches: [main]
+    branches: [main, feature/immersive-gameplay-v2]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -18,6 +18,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Prepare offline speech engine
+        run: npm ci --ignore-scripts --no-audit --no-fund && node scripts/prepare-speech.mjs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -42,3 +44,44 @@ jobs:
           path: test-results/*.png
           if-no-files-found: ignore
           retention-days: 7
+  publish-synthetic-screenshots:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/immersive-gameplay-v2' && github.repository == 'fhw0914/Avalon'
+    needs: five-players
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          name: avalon-browser-screenshots
+          path: captures
+      - name: Store the five synthetic-room screenshots on the evidence branch
+        working-directory: evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch=qa/immersive-v2-evidence
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git fetch --quiet --depth=1 origin "refs/heads/$branch"
+            git switch --detach FETCH_HEAD
+          else
+            status=$?
+            test "$status" -eq 2
+            git switch --orphan screenshots
+          fi
+          mkdir -p screenshots
+          for scene in numbered-table private-recognition private-table-clues speaking-order vote-reveal; do
+            file="v2-$scene.png"
+            test "$(file --brief --mime-type "../captures/$file")" = 'image/png'
+            install -m 644 "../captures/$file" "screenshots/$file"
+            git add -- "screenshots/$file"
+          done
+          if ! git diff --cached --quiet; then
+            git commit -m "Capture five synthetic Avalon scenes at ${GITHUB_SHA:0:12}"
+            git push origin "HEAD:refs/heads/$branch"
+          fi

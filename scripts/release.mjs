@@ -7,14 +7,15 @@ import { crc32, deflateRawSync } from 'node:zlib';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const files = ['.env.example',
-  '.gitignore', '.openai/hosting.json', 'CONTRACT.md', 'LICENSE', 'README.en.md',
+  '.gitignore', '.openai/hosting.json', 'CONTRACT.md', 'LICENSE', 'package-lock.json', 'README.en.md',
   'README.md', 'package.json', 'wrangler.example.jsonc'];
 const allowed = {
-  '.github/workflows': ['.yml', '.yaml'], docs: ['.md', '.png', '.webp', '.csv'], drizzle: ['.sql', '.json'],
+  '.github/workflows': ['.yml', '.yaml'],
+  docs: ['.md', '.png', '.webp', '.jpg', '.jpeg', '.csv'], drizzle: ['.sql', '.json'],
   public: ['.html', '.js', '.css', '.svg', '.webp', '.png', '.jpg', '.woff2', '.woff', '.ttf', '.ico', '.pdf', '.docx'],
   scripts: ['.mjs'], server: ['.mjs'], test: ['.mjs', '.js', '.html', '.py', '.md', '.json'],
 };
-const omitDirs = new Set(['node_modules', '__pycache__', 'dist', 'outputs', 'test-results', 'playwright-report']);
+const omitDirs = new Set(['node_modules', '__pycache__', 'dist', 'outputs', 'test-results', 'playwright-report','speech-engine']);
 
 async function collect(directory, allowedExtensions) {
   const paths = [];

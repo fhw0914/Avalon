@@ -13,6 +13,10 @@
 
 Bot seats are labeled and ready automatically. The host can use one difficulty across the table or change individual seats. Optional disconnect takeover uses a Normal bot after the configured grace period. Resume from the same origin and browser with the saved seat token. Accepted choices survive the handover.
 
+**单人练习** 在此浏览器的独立 Worker 中运行，存档放在本机 IndexedDB。打开练习时要先加载网页和引擎文件，之后开始、投票、任务、AI 决策和存档均在设备内完成。刷新仍可恢复同一座位及身份，清除网站数据会删除该设备的练习存档。练习不创建可邀请的房间；与朋友同玩请用“创建房间”。
+
+The solo worker uses the same game transitions, per-seat views and bot strategy as online play. Its save is local to the current browser profile and website origin. The local device owner can inspect their solo save with developer tools. In multiplayer, the authoritative state stays server-side and only a player's filtered view reaches their device. The game downloads the English and Mandarin speech-engine assets from the game site when needed. The subtitle stays on the listener’s device. Browser-provided dictation can require a separate network connection to the recognition provider after the player consents.
+
 ## 语音在哪些阶段开放 / When players can talk
 
 | 阶段 / Phase | 权限 / Channel |
@@ -23,9 +27,9 @@ Bot seats are labeled and ready automatically. The host can use one difficulty a
 | 组队投票 / Team vote | 默认暂停，可在开局前开启 / Off by default, configurable before play |
 | 刺杀 / Assassination | 仅坏人可加入 / Evil seats only |
 
-每人主动加入语音，可只听、选择输入设备、测试自己的麦克风、调节其他玩家音量。发言光环根据本机接收或采集的音频电平生成。房主选择朗读或互动模式后，支持该功能的浏览器会朗读新发言。听者可关闭全部朗读，也能逐个静音。互动语音仅识别自愿参与者自己的输入，先生成可编辑草稿，确认发送后才进入公开讨论。文稿作为聊天消息保存在房间中，其他人机只能分析自己可见的消息。游戏不保存语音录音。
+每人主动加入语音，可只听、选择输入设备、测试自己的麦克风、调节其他玩家音量。发言光环根据本机接收或采集的音频电平生成。每位听者在“AI 发言”中点击“开启 AI 声音”，即可自动收听之后的发言，也可先点“试听”。朗读优先选用设备自带、明确标为本地的对应语言声音；缺少这种声音时，游戏会下载本站提供的离线引擎，在本机合成普通话或英语。听者可以逐席调整音量和静音，也可以暂停、跳过或重听。轮到 AI 的正式发言会等待已开启朗读的在线听者播放完毕或主动跳过；断线和超时会释放等待。互动语音仅识别自愿参与者自己的输入，先生成可编辑草稿，确认发送后才进入公开讨论。文稿作为聊天消息保存在房间中，其他人机只能分析自己可见的消息。游戏不保存语音录音。
 
-Players opt into room audio. Listen without a microphone, select and test an input, and adjust individual voices. Activity indicators measure the local audio signal. Read-aloud uses the listener's browser and installed voices. Interactive dictation requires individual consent and browser support. Review and send the draft to share it. Dictation may pass audio to the browser vendor. The application stores submitted chat but does not record microphone or peer audio. [Browser speech recognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)
+Players opt into room audio. Listen without a microphone, select and test an input, and adjust individual voices. Activity indicators measure the local audio signal. Select **Enable AI voices** once to hear subsequent lines automatically. **Test audio** plays a short sample. The game uses an explicitly local voice in the selected language, or synthesizes English or Mandarin on-device with its bundled engine. Individual volume, mute, pause, skip and replay are available in the AI voices panel. The speaking turn waits for enrolled listeners to finish or skip, subject to disconnect and timeout recovery. Interactive dictation requires individual consent and browser support. Review and send the draft to share it. Dictation may pass audio to the browser vendor. The application stores submitted chat but does not record microphone or peer audio. [Browser speech recognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)
 
 ## 难度与推理 / How difficulty works
 
@@ -52,7 +56,7 @@ The public deployment uses Cloudflare's free STUN endpoint for address discovery
 
 十人全部加入后，每台设备最多维持九条连接。测试在十个经过认证的座位间投递了 90 个有方向的消息；公开 STUN 只帮助发现连接地址，音频带宽取决于实际连接和设备。服务器按批收发信令，最多每批 36 条、请求体 120 KiB。在数据库适配器测试中，满批投递同时遇到房间更新时，一个请求执行 9 条 SQL，单条最多使用 18 个绑定参数。稳定连接的普通查询执行 4 条 SQL 且不写入。Cloudflare D1 免费版的对应上限是每次 Worker 调用 50 条查询、每条查询 100 个绑定参数。[D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
 
-At a steady 1.5-second foreground voice poll, ten connected browsers make about 24,000 voice requests per hour before game polling, signaling retries or other rooms. This is an estimate from the polling interval. The Workers Free plan includes 100,000 requests per account per day; the D1 Free plan includes 5 million row reads and 100,000 row writes per day. Ten players fit the per-request database limits, but repeated long sessions can exhaust daily quotas. Use the provider dashboard for actual requests, row operations, compute time and storage. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)
+After a bounded negotiation burst, voice clients refresh their 20-second admission lease every eight seconds. Ten settled clients therefore issue about 4,500 voice requests per hour, excluding ordinary game polling, new peers, phase changes and retries. AI read-aloud uses a single completion acknowledgment when needed. No speech progress request is sent per word or second. Solo practice makes no game or voice signaling requests. This is an estimate from the polling interval. The Workers Free plan includes 100,000 requests per account per day; the D1 Free plan includes 5 million row reads and 100,000 row writes per day. Ten players fit the per-request database limits, but repeated long sessions can exhaust daily quotas. Use the provider dashboard for actual requests, row operations, compute time and storage. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)
 
 未续约的成员在 20 秒后从接收者名单消失。信令有效期为 90 秒。活跃房间以有索引的小批清理过期记录；完全停止访问时，过期数据可能留在磁盘，后续清理前也无法通过接口读取。Browser-to-browser media never enters either signaling table. Provider-managed database backups may retain previous table contents under the operator's retention policy.
 

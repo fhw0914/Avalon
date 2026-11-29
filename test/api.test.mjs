@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createLocalServer, openLocalDatabase } from '../server/local.mjs';
 import { handleApi } from '../server/api.mjs';
+import { applyAction } from '../server/game.mjs';
 
 async function serve(t, options = {}) {
   const app = createLocalServer({ databasePath: ':memory:', ...options });
@@ -65,10 +66,34 @@ async function startGame(c, seats) {
 }
 const byId = (seats, id) => seats.find(seat => seat.playerId === id);
 
+async function runDiscussion(c,seats,initial) {
+  assert.equal(initial.phase,'discussion');
+  let v=initial;
+  if(v.settings.voiceMode==='sequential') {
+    const expected=v.players.map(p=>p.id);
+    const leader=expected.indexOf(v.leaderId);
+    const order=expected.map((_,i)=>expected[(leader+i+1)%expected.length]);
+    assert.deepEqual(v.discussion.order,order);
+    for(const id of order.slice(0,-1)) {
+      assert.equal(v.discussion.speakerId,id);
+      const seat=byId(seats,id);
+      v=(await c.act(seat,{type:'endVoiceTurn',phaseId:v.phaseId,epoch:v.voice.epoch})).state;
+    }
+  }
+  if(v.phase==='discussion'||v.phase==='freeDiscussion') {
+    v=(await c.act(byId(seats,v.leaderId),{type:'finishDiscussion',phaseId:v.phaseId})).state;
+  }
+  assert.equal(v.phase,'finalTeam');
+  assert.equal(v.discussion.speakerId,v.leaderId);
+  return v;
+}
+
+
 test('five independent HTTP sessions play a complete match, with sealed ballots and reconnects', async t => {
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const { origin } = await serve(t);
   const c = http(origin);
-  const host = await c.create('房主');
+  const host = await c.create('房主',{voiceMode:'sequential'});
   assert.match(host.code, /^\d{6}$/);
   assert.equal(host.token.length, 64);
   const seats = [host, ...await Promise.all(['二','三','Four','Five'].map(name => c.join(host.code, name)))];
@@ -87,9 +112,11 @@ test('five independent HTTP sessions play a complete match, with sealed ballots 
     const leader = byId(seats, proposal.leaderId);
     const other = seats.find(s => s.playerId !== leader.playerId);
     const team = seats.slice(0,proposal.questSizes[k]).map(s => s.playerId);
-    const nomination = {type:'propose',quest:k+1,team,phaseId:proposal.phaseId};
+    const nomination = {type:'initialTeam',quest:k+1,team,phaseId:proposal.phaseId};
     assert.equal((await c.action(other, nomination)).body.error, 'NOT_LEADER');
     let view = (await c.act(leader, nomination)).state;
+    view=await runDiscussion(c,seats,view);
+    view=(await c.act(leader,{type:'finalTeam',quest:k+1,team,phaseId:view.phaseId})).state;
     const vote = {type:'vote',approve:true,phaseId:view.phaseId};
     const key = crypto.randomUUID();
     await c.act(host, vote, key);
@@ -101,6 +128,11 @@ test('five independent HTTP sessions play a complete match, with sealed ballots 
     assert.equal(view.players.filter(p=>p.voted).length,1);
     await Promise.all(seats.slice(1).map(s=>c.act(s,vote)));
     view = await c.state(host);
+    assert.equal(view.phase,'voteReveal');
+    assert.equal(view.reveal.endsAt-Date.now(),8000);
+    assert.equal(Object.keys(view.reveal.votes).length,5);
+    t.mock.timers.tick(8001);
+    view=await c.state(host);
     assert.equal(view.phase,'mission');
     assert.equal(Object.keys(view.history.at(-1).votes).length,5);
     const card = {type:'mission',success:true,phaseId:view.phaseId};
@@ -109,7 +141,12 @@ test('five independent HTTP sessions play a complete match, with sealed ballots 
     view = await c.state(other);
     const result = view.results.at(-1);
     assert.equal(result.successCount,team.length);
-    assert.deepEqual(Object.keys(result).sort(),['failCount','leaderId','quest','success','successCount','team'].sort());
+    assert.equal(view.phase,'missionReveal');
+    assert.equal(view.reveal.failCount,0);
+    assert.equal(view.reveal.threshold,1);
+    assert.equal('cards' in result,false);
+    assert.equal('votes' in result,false);
+    t.mock.timers.tick(8001);
   }
   const assassin = seats[roles.findIndex(v=>v.private.role==='assassin')];
   const merlin = seats[roles.findIndex(v=>v.private.role==='merlin')];
@@ -204,13 +241,82 @@ test('racing ten simultaneous commands retry stale updates against real SQLite',
   const proposed = await c.state(host);
   const leader = byId(seats,proposed.leaderId);
   const team = seats.slice(0,3).map(s=>s.playerId);
-  const vote = (await c.act(leader,{type:'propose',quest:1,team,phaseId:proposed.phaseId})).state;
+  const initial=(await c.act(leader,{type:'initialTeam',quest:1,team,phaseId:proposed.phaseId})).state;
+  const final=await runDiscussion(c,seats,initial);
+  const vote = (await c.act(leader,{type:'finalTeam',quest:1,team,phaseId:final.phaseId})).state;
   const ballot = {type:'vote',approve:true,phaseId:vote.phaseId};
   const retries = crypto.randomUUID();
   await Promise.all([...seats.map(s=>c.act(s,ballot,s===host ? retries : undefined)),c.act(host,ballot,retries)]);
   const finished = await c.state(host);
-  assert.equal(finished.phase,'mission');
+  assert.equal(finished.phase,'voteReveal');
   assert.equal(finished.history.length,1);
   assert.equal(Object.keys(finished.history[0].votes).length,10);
   assert.ok(conflicts>0);
+});
+
+test('private playback is disclosed only to its audience; ACK cannot impersonate another listener or block a room indefinitely',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const db=openLocalDatabase(':memory:');
+  t.after(()=>db.close());
+  const c=client((route,init)=>handleApi(new Request('https://example.test'+route,init),{DB:db}));
+  const host=await c.create('Good',{capacity:5,botCount:1,botSpeech:'tts',preset:'recommended'});
+  const [first,second,third]=await Promise.all(['Evil','Good2','Good3'].map(name=>c.join(host.code,name)));
+  await Promise.all([host,first,second,third].map(s=>c.act(s,{type:'setPlayback',enabled:true})));
+  const row=await db.prepare('SELECT payload FROM avalon_rooms WHERE code=?').bind(host.code).first();
+  const doc=JSON.parse(row.payload), {room}=doc;
+  const bot=room.players.find(p=>p.isBot);
+  // Construct a controlled legal 3:2 endgame and publish using the same bot action
+  // validated during ordinary play; exercise disclosure and ACKs through authenticated HTTP.
+  Object.assign(room,{phase:'assassinate',phaseId:crypto.randomUUID(),phaseSince:Date.now(),
+    roles:{[host.playerId]:'merlin',[first.playerId]:'assassin',[second.playerId]:'percival',
+      [third.playerId]:'loyal',[bot.id]:'morgana'}});
+  function say(){
+    applyAction(room,bot.id,{type:'botChat',phaseId:room.phaseId,channel:'evil',
+      bilingual:{en:'Check seat two.',zh:'留意二号。'}},Date.now(),'bot');
+    return room.playbackGate.messageId;
+  }
+  async function store(){await db.prepare('UPDATE avalon_rooms SET payload=?,revision=revision+1 WHERE code=?')
+    .bind(JSON.stringify(doc),host.code).run();}
+  const id=say();await store();
+  const [red,blue]=await Promise.all([c.state(first),c.state(host)]);
+  assert.equal(red.playback.messageId,id);assert.equal(red.playback.needsAck,true);
+  assert.equal(blue.playback,null);
+  assert.equal(JSON.stringify(blue).includes(id),false);
+  const ack={type:'playbackAck',messageId:id,phaseId:red.phaseId,playerId:first.playerId};
+  assert.equal((await c.action(host,ack)).body.error,'ACCESS');
+  assert.equal((await c.action(first,{...ack,phaseId:'stale'})).body.error,'STALE_PHASE');
+  assert.equal((await c.act(first,ack)).state.playback,null);
+  // Re-instate the same test audience for an unresponsive listener, maintaining its
+  // heartbeat while moving beyond the two-minute maximum playback wait.
+  room.playbackGate=null;
+  const secondLine=say();await store();
+  for(let i=0;i<5;i++){
+    t.mock.timers.tick(20_000);
+    assert.equal((await c.state(first)).playback.messageId,secondLine);
+  }
+  t.mock.timers.tick(20_100);
+  assert.equal((await c.state(first)).playback,null);
+});
+
+test('a saved pre-upgrade match restores its existing private seat and legacy phase',async t=>{
+  const db=openLocalDatabase(':memory:');
+  t.after(()=>db.close());
+  const c=client((route,init)=>handleApi(new Request('https://example.test'+route,init),{DB:db}));
+  const host=await c.create('Host');
+  const seats=[host,...await Promise.all(['Two','Three','Four','Five'].map(name=>c.join(host.code,name)))];
+  const row=await db.prepare('SELECT payload FROM avalon_rooms WHERE code=?').bind(host.code).first();
+  const doc=JSON.parse(row.payload),r=doc.room;
+  delete r.flowVersion;
+  for (const p of r.players)delete p.seat;
+  r.phase='propose';r.phaseId=crypto.randomUUID();r.leaderId=host.playerId;
+  r.settings.voiceMode='free';
+  r.roles=Object.fromEntries(seats.map((p,i)=>[p.playerId,['merlin','assassin','minion','loyal','loyal'][i]]));
+  await db.prepare('UPDATE avalon_rooms SET payload=?,revision=revision+1 WHERE code=?')
+    .bind(JSON.stringify(doc),host.code).run();
+  const v=await c.state(seats[1]);
+  assert.equal(v.private.role,'assassin');
+  assert.deepEqual(v.private.known,[seats[2].playerId]);assert.equal(v.phase,'propose');
+  assert.deepEqual(v.players.map(p=>p.seat),[1,2,3,4,5]);
+  const result=await c.act(host,{type:'propose',team:seats.slice(0,2).map(x=>x.playerId),quest:1,phaseId:v.phaseId});
+  assert.equal(result.state.phase,'vote');
 });

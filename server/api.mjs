@@ -6,6 +6,24 @@ const ROOM_TTL = 7 * 24 * 60 * 60 * 1000;
 const HEARTBEAT_INTERVAL = 12_000;
 const MAX_BODY = 8192;
 const MAX_ATTEMPTS = 16;
+// Read-only scheduler checks for the same authoritative snapshot may arrive from
+// ten independent clients at once. Memoize only a no-work observation; never
+// cache a private view or use this map as a source of game state.
+const idleChecks = new Map();
+const IDLE_RECHECK_MS = 350;
+function tickOnRead(room, revision, now, heartbeat) {
+  const previous=idleChecks.get(room.code);
+  const nextDeadline=Math.min(room.revealState?.endsAt ?? Infinity,room.playbackGate?.endsAt ?? Infinity,
+    room.phase==='discussion' ? room.speechEndsAt ?? Infinity : Infinity);
+  if (!heartbeat && previous?.phase===room.phaseId && previous.rev===revision &&
+      now < Math.min(previous.retryAt,nextDeadline)) return false;
+  const changed=advanceBots(room,now);
+  if (!changed) {
+    if (idleChecks.size >= 512) idleChecks.delete(idleChecks.keys().next().value);
+    idleChecks.set(room.code,{phase:room.phaseId,rev:revision,retryAt:now+IDLE_RECHECK_MS});
+  }
+  return changed;
+}
 const REPLAY_WINDOW = 64;
 const ENCODER = new TextEncoder();
 
@@ -184,7 +202,7 @@ async function roomOperation(db, request, code, op, body) {
       if (op === 'state') {
         const heartbeat = player.botControlled || player.lastSeenAt === null || now - player.lastSeenAt >= HEARTBEAT_INTERVAL;
         if (heartbeat) touchPlayer(room,id,now);
-        const progressed = advanceBots(room,now);
+        const progressed = tickOnRead(room,row.revision,now,heartbeat);
         if (!heartbeat && !progressed) return visible(room,id,row.revision,now);
       } else {
         if (session.recent.includes(body.requestId)) return visible(room, id, row.revision, now);

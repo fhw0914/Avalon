@@ -17,14 +17,20 @@
 | 当前阶段 / Phase | 转移 / Transition |
 | --- | --- |
 | 等待 / Lobby | 满员且全员准备后，由房主开始。A valid start deals a fresh random deck and selects the first Leader. |
-| 认人 / Reveal | 全员确认后进入提名。Each player receives only the information allowed by their role. |
-| 提名 / Proposal | 队长提交人数正确的队伍后进入全员投票。Targeting restricts the eligible Quests; Quest 5 requires two earlier successes. |
-| 表决 / Vote | 严格多数通过。A rejection rotates the Leader; five consecutive rejections end the game for Evil. |
+| 认人 / Reveal | 私密确认界面显示本人的身份、目标和依法可见的座位。All players confirm their opening information before the first proposal. |
+| 初始组队 / Initial team | 队长公布完整初始队伍。With Targeting, the leader also chooses the quest. Quest 5 requires two earlier successes. |
+| 讨论 / Discussion | 默认从队长下一席顺时针发言，队长留到最后总结。The host can choose free discussion or add an open floor after seat turns. |
+| 队长总结 / Final team | 队长可调整队伍，明确确认最终车型后进入投票。Every player votes on the same locked lineup. |
+| 表决与揭晓 / Vote and vote reveal | 全员表决结束后，公开每人选票。The central result panel shows the tally and next phase for eight seconds by default. A strict majority approves. Five consecutive rejections give Evil the win. |
 | 出牌 / Quest | 仅队员出牌。Good must play Success. The server counts the cards, discards individual submissions and publishes totals. |
-| 结算 / Resolution | 三败即坏人胜；三胜进入刺杀。Otherwise the next Leader proposes, with a Lady inspection first when due. |
+| 任务揭晓 / Quest reveal | 公开任务结果、两种任务牌的总数、失败门槛和比分。Three failed quests give Evil the win. Three successful quests lead to assassination. Otherwise the next leader begins after any required Lady inspection. |
 | 湖中仙女 / Lady | 持有者查验符合条件的玩家，结果私发，标记移交。Only the examiner receives the loyalty result. |
 | 刺杀 / Assassination | 刺客指认一名好人，猜中梅林则坏人胜。One guess, then the final reveal. |
 | 终局 / End | 公开身份、组队票与任务汇总。A participant can return the table to the lobby for a new deal. |
+
+开局私密确认后，圆桌上方默认保留本人专属的认人提示。它按座位号和昵称列出坏人队友、梅林可见的坏人或派西维尔的候选人。候选人按公开座位顺序排列，并使用相同样式。奥伯伦及忠臣也会看见各自的认人说明。选择“暂时隐藏”会一并隐藏该设备上的提示和圆桌私密标记。“我的身份与已知信息”可重新打开身份牌。
+
+After confirmation, a private banner above the table shows exactly the seat numbers and names in the caller’s authorized opening knowledge. The client never receives other players’ private roles during online play. Players can hide clues and private seat markers together or revisit their own card. The local concealment preference and fixed seats survive refreshes. Vote and quest reveals can be reopened from history. Closing a result panel affects only the viewer.
 
 ## 权限和恢复 / Access and recovery
 

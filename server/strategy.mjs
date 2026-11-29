@@ -1,3 +1,4 @@
+import {pendingBotQuestion as readQuestion, proposalSuggestions, tableRemark} from './dialogue.mjs';
 // Input boundary: every decision starts with the same projected view delivered to this seat.
 // No room, persistence handles, other bots' beliefs, audio, or ballots enter this module.
 const EVIL = new Set(['assassin','morgana','mordred','oberon','minion']);
@@ -12,11 +13,13 @@ const temperaments = {
   aggressive:   {caution:-0.08, social:0.9, noise:1, bold:0.16},
   cautious:     {caution:0.11, social:0.78, noise:0.75, bold:-0.11},
   sociable:     {caution:-0.035, social:1.45, noise:1, bold:-0.035},
+  quiet:        {caution:0.06, social:0.55, noise:0.78, bold:-0.02},
   unpredictable:{caution:0, social:1.1, noise:1.85, bold:0.06},
 };
 function profile(o = {}) {
   const difficulty = Object.hasOwn(levels, o.difficulty) ? o.difficulty : 'normal';
-  const personality = Object.hasOwn(temperaments, o.personality) ? o.personality : 'analytical';
+  const requestedPersonality = o.personality==='silent' ? 'quiet' : o.personality;
+  const personality = Object.hasOwn(temperaments, requestedPersonality) ? requestedPersonality : 'analytical';
   return {difficulty, personality, ...levels[difficulty], ...temperaments[personality],
     jitter:levels[difficulty].noise * temperaments[personality].noise, rng:o.rng ?? Math.random};
 }
@@ -65,7 +68,8 @@ function publicSignals(v, index) {
     if (m.event === 'teamApproved' || m.event === 'teamRejected') {
       const result = histories[historyOffset + completed++];
       if (result) for (const [id,claim] of claims) {
-        if (Object.hasOwn(result.votes, id)) {
+        const changedTeam=result.initialTeam?.some(member=>!result.team.includes(member));
+        if (!changedTeam && Object.hasOwn(result.votes, id)) {
           const speaker = info[index.get(id)];
           if (claim !== result.votes[id]) speaker.contradictions++;
           else speaker.matched++;
@@ -76,7 +80,7 @@ function publicSignals(v, index) {
     }
     const speaker = index.get(m.playerId);
     if (speaker === undefined) continue;
-    const text = String(m.bilingual?.en ?? m.text ?? '').slice(0,500);
+    const text = String(m.bilingual?.en ?? m.text ?? '').slice(0,500).replace(/[“"][^”"]*[”"]/gu,'');
     if (/(?:我是梅林|我就是梅林|I(?: am|’m|'m) Merlin)/iu.test(text)) info[speaker].merlinClaim=true;
     const intent = against.test(text) ? false : inFavor.test(text) ? true : null;
     if (intent !== null) claims.set(m.playerId,intent);
@@ -300,13 +304,26 @@ function bestTeam(v,m,o,risk) {
     if(!cache.has(mask)) cache.set(mask,risk(mask,quest));
     return cache.get(mask);
   };
-  for(const quest of v.eligibleQuests) {
+  const finalizing=v.phase==='finalTeam';
+  const initialMask=maskOf(v.initialTeam??[],m.index);
+  const adjustments=finalizing ? proposalSuggestions(v).map(s=>({
+    add:s.add ? 1<<m.index.get(s.add) : 0, drop:s.drop ? 1<<m.index.get(s.drop) : 0,
+    // Anyone can bluff; public suggestions carry limited, reputation-weighted evidence.
+    weight:.105*o.social/(1+m.info[m.index.get(s.by)].contradictions),
+  })) : [];
+  for(const quest of finalizing ? [v.quest] : v.eligibleQuests) {
     const size=v.questSizes[quest-1];
     for(let mask=1;mask<(1<<m.n);mask++){
       if(count[mask]!==size) continue;
       // Easy and Normal leaders usually include themselves in early proposals.
       if(o.difficulty==='easy' && !(mask&(1<<m.self))) continue;
-      const score=questValue(v,m,o,cachedRisk,mask,quest)+o.rng()*o.jitter;
+      let score=questValue(v,m,o,cachedRisk,mask,quest)+o.rng()*o.jitter*(finalizing?.32:1);
+      if(finalizing){
+        score+=.105*count[initialMask&mask]/size;
+        let groupSupport=0;
+        for(const a of adjustments)if((mask&a.add)===a.add && !(mask&a.drop))groupSupport+=a.weight;
+        score+=Math.min(.24,groupSupport);
+      }
       if(score>bestScore){
         bestScore=score;
         best={quest,team:m.ids.filter((_,i)=>mask&(1<<i))};
@@ -315,21 +332,21 @@ function bestTeam(v,m,o,risk) {
   }
   return best;
 }
-function voteScore(v,m,o,risk) {
+function voteScore(v,m,o,risk,proposedTeam=v.team) {
   if(v.rejections===4) return m.red?0:1;
-  const mask=maskOf(v.team,m.index), bad=risk(mask,v.quest);
-  const onTeam=v.team.includes(v.me), early=v.results.length===0;
+  const mask=maskOf(proposedTeam,m.index), bad=risk(mask,v.quest);
+  const onTeam=proposedTeam.includes(v.me), early=v.results.length===0;
   const unlikely=Math.min(.15,m.info[m.index.get(v.leaderId)].contradictions*.045);
   // Compare the current proposal with what a team of this size normally risks.
   const threshold=v.quest===4 && m.n>=7?2:1;
-  const baseline=outcomeChance(Math.round(v.team.length * v.deck.filter(x=>EVIL.has(x)).length / m.n),threshold,sabotagePolicies(false));
+  const baseline=outcomeChance(Math.round(proposedTeam.length * v.deck.filter(x=>EVIL.has(x)).length / m.n),threshold,sabotagePolicies(false));
   const standard=clamp(.14+.78*baseline+.10*v.rejections+(early?.025:0),.32,.87) - o.caution;
   let support=m.red ? .49+(bad-standard)*.70 : .5+(standard-bad)*.98;
   support+=onTeam?.09:0;
   support+=v.leaderId===v.me?.23:0;
   support-=unlikely*o.vote;
   if(m.red && ['morgana','assassin'].includes(m.role) && v.results.length<2) support+=.10;
-  if(m.role==='percival') support+=.055*sum(v.team.map(id=>m.merlinP[m.index.get(id)]-m.morganaP[m.index.get(id)]));
+  if(m.role==='percival') support+=.055*sum(proposedTeam.map(id=>m.merlinP[m.index.get(id)]-m.morganaP[m.index.get(id)]));
   return clamp(support);
 }
 function missionCard(v,m,o) {
@@ -366,6 +383,8 @@ export function decideBot(v,options={},rng) {
   switch(v.phase){
     case 'lobby': return me.ready ? null : {type:'ready',ready:true};
     case 'reveal': return me.confirmed ? null : action('confirm');
+    case 'initialTeam':
+    case 'finalTeam': if(v.leaderId!==v.me)return null; break;
     case 'propose': if(v.leaderId!==v.me || v.voice?.speakerId) return null;break;
     case 'vote': if(v.private.voted) return null;break;
     case 'mission':
@@ -378,7 +397,9 @@ export function decideBot(v,options={},rng) {
   }
   const m=inference(v,o), risk=riskEvaluator(v,m,o);
   switch(v.phase){
-    case 'propose': return action('propose',bestTeam(v,m,o,risk));
+    case 'initialTeam':
+    case 'finalTeam':
+    case 'propose': return action(v.phase,bestTeam(v,m,o,risk));
     case 'vote': {
       const score=voteScore(v,m,o,risk);
       return action('vote',{approve:score+(o.rng()-.5)*o.jitter*1.5>=.5});
@@ -406,10 +427,13 @@ const pickLine=(choices,used,rng)=>{
   const fresh=choices.filter(c=>!used.has(c.en));
   return choose(fresh.length?fresh:choices,rng);
 };
+export function pendingBotQuestion(v) {return readQuestion(v);}
 export function botSpeech(v,options={},rng) {
-  if(!v.private?.role || !['propose','assassinate'].includes(v.phase)) return null;
+  if(!v.private?.role || !['initialTeam','discussion','freeDiscussion','finalTeam','propose','assassinate'].includes(v.phase)) return null;
   if(v.phase==='assassinate' && (v.private.faction!=='evil' || options.channel!=='evil')) return null;
-  if(v.phase==='propose' && options.channel==='evil') return null;
+  if(v.phase!=='assassinate' && options.channel==='evil')return null;
+  if(v.phase==='discussion' && v.discussion?.speakerId && v.discussion.speakerId!==v.me)return null;
+  if(['initialTeam','finalTeam'].includes(v.phase) && v.leaderId!==v.me)return null;
   const o=profile(rng ? {...options,rng} : options);
   const m=inference(v,o);
   // Use seat numbers (stable, bilingual and safe in text-to-speech). Build claims
@@ -425,65 +449,22 @@ export function botSpeech(v,options={},rng) {
       line('把 '+n+' 号也放进候选吧。如果我是梅林，我也会尽量让自己的理由听起来自然。','Keep seat '+n+' in the running. Merlin would want their reasoning to sound ordinary.'),
     ],used,o.rng);
   }
-  const last=v.results.at(-1);
-  const leader=v.leaderId===v.me;
-  const candidates=m.ids.filter(id=>id!==v.me);
-  const other=bestTarget(candidates,id=>{
-    const i=m.index.get(id);
-    if(!m.red) return m.evilP[i]+m.info[i].negative*.025;
-    // Evil looks for a plausible public scapegoat instead of accusing a known ally.
-    return (1-m.evilP[i])*.5 + sum(v.results.filter(q=>q.team.includes(id)).map(q=>q.failCount/q.team.length))*.5;
-  },o);
-  const n=seat(other);
-  const phrases=[];
-  if(m.challenged && m.challenged !== v.me && o.rng()<.72){
-    const past=v.history.at(-1)?.votes[v.me];
-    if(typeof past==='boolean'){
-      phrases.push(past
-        ? line('关于我上次的赞成票：我当时愿意试这队，结果要和其他几轮一起看。','About my last approval: I was willing to test that team. Judge it beside the other Quests.')
-        : line('我上次投反对，是想看看换一名队员后大家怎么表态。','I rejected the last proposal because I wanted to see how votes changed with a different member.'));
+  const team=options.team??v.team;
+  const support=voteScore(v,m,o,riskEvaluator(v,m,o),team)>=.5;
+  const intent=options.intent??(v.phase==='initialTeam'?'initial':v.phase==='finalTeam'?'final':'discussion');
+  let suggestion=null;
+  const formal=v.phase==='discussion' || v.phase==='freeDiscussion' || v.phase==='propose';
+  if(formal && !support && team.length && team.length<m.n){
+    const baseline=maskOf(team,m.index);
+    const risk=riskEvaluator(v,m,o);
+    const before=risk(baseline,v.quest);
+    let gain=.065;
+    for(const drop of team)for(const add of m.ids){
+      if(team.includes(add))continue;
+      const after=risk((baseline & ~(1<<m.index.get(drop)))|(1<<m.index.get(add)),v.quest);
+      const improvement=m.red?after-before:before-after;
+      if(improvement>gain){gain=improvement;suggestion={add,drop};}
     }
-    phrases.push(line('可以质疑我。说说具体是哪支队伍，我们一起对照投票记录。','That’s a fair question. Which team concerns you? Let’s compare it with the votes.'));
-    if(o.rng()<.55) return pickLine(phrases,used,o.rng);
   }
-  if(v.team.length){
-    const support=voteScore(v,m,o,riskEvaluator(v,m,o))>=.5;
-    phrases.push(support
-      ? line('我支持现在这份名单。要是队伍有调整，我会再看一次。','I support this team as it stands. If the line-up changes, I’ll reconsider.')
-      : line('我倾向于反对现在这份名单。能解释下为什么这样组吗？','I would reject this team as it stands. Can the Leader explain the choices?'));
-  }
-  if(last && last.failCount){
-    const s=last.failCount, q=last.quest;
-    if(last.success) phrases.push(line('任务 '+q+' 虽然成功了，但出现了 '+s+' 张失败牌。别把整队都当成好人。','Quest '+q+' succeeded, but it contained '+s+' Fail card. I would not clear that whole team.'));
-    else phrases.push(line('任务 '+q+' 有 '+s+' 张失败牌。下次只换一名队员，比整队换掉更好比较。','Quest '+q+' drew '+s+' Fail '+(s===1?'card':'cards')+'. Swapping one player would make the next result easier to compare.'));
-    if(o.personality==='aggressive') phrases.push(line('我对 '+n+' 号有疑问。你怎么看上次失败的队伍？','I’m suspicious of seat '+n+'. What did you make of the last failed team?'));
-  } else if(last){
-    phrases.push(line('上次全是成功牌，我愿意保留一部分队员，但不会因此给整队担保。','The last Quest had no Fail cards. I’d keep part of that team, without clearing everyone.'));
-  }
-  if(v.rejections>=3) phrases.push(line('已经连续否决 '+v.rejections+' 次了。投反对前，先说说下一队要怎么组。','We have '+v.rejections+' consecutive rejections. Before rejecting again, tell us what team you would send.'));
-  if(v.quest===4 && m.n>=7) phrases.push(line('这是第四项任务，要两张失败牌才会失败。别和普通任务用同一标准。','This is Quest four. It takes two Fail cards, so I’m weighing this team differently.'));
-  // Styles overlap across roles so no line of dialogue certifies its speaker's card.
-  const approaches = {
-    merlin: o.difficulty==='easy' ? line('我想换掉 '+n+' 号试一轮。','I’d give someone else seat '+n+'’s place this round.')
-      : line('先听一下候选队员的理由，再看名单。我不想只凭直觉拍板。','Let’s hear the proposed members’ reasoning before we settle the list. A hunch alone is thin evidence.'),
-    percival: line('这个判断我也可以负责。别因为某个人猜得准，就一直追问他的身份。','I’ll stand behind that read too. One good call is no reason to press someone about their role.'),
-    morgana: line('我有个判断：先观察 '+n+' 号在不同队伍之间的票。我想等下一轮再下结论。','My read is to watch seat '+n+'’s votes across different teams. I’ll hold the conclusion for another round.'),
-    oberon: line('我还没理清谁和谁站在一起。先把这队和上一支队伍逐个比较吧。','I haven’t sorted out the alliances yet. Let’s compare these teams one member at a time.'),
-    mordred: line('让我的组队和投票接受同样的检验吧。大家可以在下一轮回来对照。','Hold my proposals and votes to the same standard. We can come back to them next round.'),
-    assassin: line('我想听 '+n+' 号讲讲选人的依据，特别是你会留下谁。','Seat '+n+', talk me through your team choices. Who would you keep?'),
-    minion: line('我觉得先比较赞成票更有用。光看谁上了车，还不能确定是谁出牌。','I’d start with the approval votes. The roster alone doesn’t tell us who played which card.'),
-    loyal: line('我目前主要看公开信息。队长，你最想测试的是哪一名队员？','I’m weighing the public record. Leader, which player would this proposal tell us most about?'),
-  };
-  phrases.push(approaches[m.role], choose(Object.values(approaches),o.rng));
-  if(!last){
-    phrases.push(leader ? line('第一轮线索很少。我想让这支队伍先给大家一个比较的起点。','We have little to go on yet. I want this team to give us a starting point for comparison.')
-      : line('第一轮先记住队长的选择。下一队如果有人换下来，我想听听原因。','I’m noting the first Leader’s choices. If someone rotates off next time, I’d like to hear why.'));
-  }
-  if(o.personality==='cautious') phrases.push(line('还有不确定的地方。我想先听一位没表态的玩家再投。','I’m still unsure. I’d like to hear someone who hasn’t weighed in before voting.'));
-  if(o.personality==='sociable') phrases.push(line(n+' 号，你最愿意和谁一起出任务？我想听不同的组队意见。','Seat '+n+', who would you most like to take on a Quest? I’d like another team suggestion.'));
-  if(o.personality==='analytical' && v.history.length) {
-    const h=v.history.at(-1), yes=Object.values(h.votes).filter(Boolean).length;
-    phrases.push(line('上次提议有 '+yes+' 票赞成。把名单和投票一起看，才能比较这次有哪些变化。','The last proposal received '+yes+' approvals. Compare both the line-up and the votes to see what changed.'));
-  }
-  return pickLine(phrases,used,o.rng);
+  return tableRemark(v,o,m,{intent,team,support,question:options.question,suggestion});
 }

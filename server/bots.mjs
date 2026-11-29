@@ -1,5 +1,5 @@
-import {activateCaretakers, applyAction, viewRoom} from './game.mjs';
-import {botSpeech, decideBot} from './strategy.mjs';
+import {activateCaretakers, applyAction, viewRoom, advanceClock} from './game.mjs';
+import {botSpeech, decideBot, pendingBotQuestion} from './strategy.mjs';
 
 // Timing depends on the phase, seat and selected pace; never on a secret ballot or role.
 const DELAY = {fast: 550, standard: 1450, natural: 2400};
@@ -38,6 +38,11 @@ function speak(room, view, opts, timing, now, channel) {
 // A request from any connected participant advances the same schedule.
 export function advanceBots(room, now = Date.now()) {
   let changed = activateCaretakers(room,now);
+  if (room.flowVersion === 2) {
+    const clockChanged = advanceClock(room,now);
+    if (clockChanged) return true;
+    return advanceImmersiveBots(room,now) || changed;
+  }
   if (room.phase === 'lobby' || room.phase === 'ended') return changed;
   const bots = room.players.filter(p => p.isBot || p.botControlled);
   if (!bots.length) return changed;
@@ -120,4 +125,85 @@ export function advanceBots(room, now = Date.now()) {
     }
   }
   return changed;
+}
+
+function advanceImmersiveBots(room,now) {
+  if (['lobby','ended','voteReveal','missionReveal'].includes(room.phase) || room.playbackGate) return false;
+  const seats=room.players.filter(p=>p.isBot || p.botControlled);
+  if (!seats.length) return false;
+  const phaseId=room.phaseId;
+  const pace=DELAY[room.settings.botSpeed] ?? DELAY.standard;
+  const elapsed=now-room.phaseSince;
+  let timing=room.botTiming;
+  // Create timing lazily. Persist it only when some bot actually acts or speaks.
+  if (!timing || timing.phaseId!==phaseId) timing={phaseId,spoken:{},drafted:false,freeLines:0,holdUntil:0,lastActionAt:0};
+  if (elapsed<pace*.5 || now<timing.holdUntil || now<timing.lastActionAt+pace*.4) return false;
+  seats.sort((a,b)=>jitter(a.id,phaseId)-jitter(b.id,phaseId));
+  const act=(id,command)=>{
+    applyAction(room,id,{...command,phaseId},now,'bot');
+    timing.lastActionAt=now;
+    room.botTiming=timing;
+  };
+  function say(v,opts,channel,intent,question) {
+    const line=botSpeech(v,{...opts,channel,intent,team:v.team,question});
+    if (!line) return false;
+    act(v.me,{type:'botChat',channel,bilingual:line,replyTo:question?.id});
+    // Confirmed playback governs enrolled listeners. Give the subtitle time on
+    // text-only clients; an accessibility or connection failure cannot stall a game.
+    timing.holdUntil=now+(room.playbackGate?0:Math.max(700,pace*.75));
+    return true;
+  }
+  for (const seat of seats) {
+    if (elapsed<pace*(.5+jitter(seat.id,phaseId)*.65)) continue;
+    const v=structuredClone(viewRoom(room,seat.id,now));
+    const opts=profile(seat);
+    if (['initialTeam','finalTeam'].includes(v.phase)) {
+      if (v.me!==v.leaderId) continue;
+      const complete=v.team.length===v.questSizes[v.quest-1];
+      if (!timing.drafted || !complete) {
+        const plan=decideBot(v,opts);
+        if (!plan) continue;
+        act(v.me,{type:'draft',quest:plan.quest,team:plan.team});
+        timing.drafted=true;
+        return true;
+      }
+      if (!timing.spoken[v.me]) {
+        timing.spoken[v.me]=true;
+        if (say(v,opts,'public',v.phase==='initialTeam'?'initial':'final',pendingBotQuestion(v))) return true;
+      }
+      act(v.me,{type:v.phase,quest:v.quest,team:v.team});
+      return true;
+    }
+    if (v.phase==='discussion' && v.settings.voiceMode==='sequential') {
+      if (v.me!==v.discussion.speakerId) continue;
+      if (timing.spoken[v.me]!==v.voice.epoch) {
+        timing.spoken[v.me]=v.voice.epoch;
+        if (say(v,opts,'public','discussion',pendingBotQuestion(v))) return true;
+      }
+      act(v.me,{type:'endVoiceTurn',epoch:v.voice.epoch});
+      return true;
+    }
+    const evil = v.phase==='assassinate' && v.private.faction==='evil';
+    const free = v.phase==='discussion' || v.phase==='freeDiscussion';
+    if (free || evil) {
+      const question=free?pendingBotQuestion(v):null;
+      const fresh=question && timing.lastReply!==question.id;
+      if ((fresh || !timing.spoken[v.me]) && timing.freeLines<(fresh?4:2)) {
+        timing.spoken[v.me]=true;
+        ++timing.freeLines;
+        if (fresh) timing.lastReply=question.id;
+        if (say(v,opts,evil?'evil':'public',fresh?'reply':'discussion',question)) return true;
+      }
+      const floor={fast:3500,standard:10000,natural:16000}[v.settings.botSpeed] ?? 10000;
+      if (elapsed<floor) continue;
+      if (free) {
+        if (v.leaderId===v.me) { act(v.me,{type:'finishDiscussion'}); return true; }
+        continue;
+      }
+    }
+    if (!eligible(v)) continue;
+    const decision=decideBot(v,opts);
+    if (decision) { act(v.me,decision); return true; }
+  }
+  return false;
 }

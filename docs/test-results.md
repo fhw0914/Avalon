@@ -1,5 +1,17 @@
 # 测试记录 / Verification record
 
+## V2.1 圆桌、私密线索与语音 / Table, private clues and speech
+
+五个相互独立的浏览器席位完成了身份确认、否决后重新组队、三次任务、刺杀和再开一局。测试直接比较每席的服务器响应与界面标记，检查队友、梅林线索和派西维尔候选人只出现在获准看到的人面前。手机宽度、刷新、语言切换和暂时隐藏线索也纳入检查。[五人对局实测 / Five-client browser run](https://github.com/fhw0914/Avalon/actions/runs/46256793884)
+
+单人加四名人机的浏览器练习局在拦截全部房间 API 的情况下，用 103.3 秒完成对局并返回大厅。测试在身份分配后刷新浏览器，确认座位、角色和已知信息可以恢复。联网一人加四名人机、六人加四名人机也分别完成了对局。这里的真人席位由浏览器脚本操作。[单机实测 / Offline practice](https://github.com/fhw0914/Avalon/actions/runs/46256793749/job/141327110076) · [混合十人桌 / Mixed ten-seat game](https://github.com/fhw0914/Avalon/actions/runs/46256793749/job/141327110035)
+
+规则验证遍历 5–10 人局的每个队长位置，覆盖全部 45 种发言顺序。机内回归覆盖八种身份和旧局重连。1,152 局固定种子的策略模拟全部结束，记录 38,835 条公开发言，非法操作为零。浏览器的实际音频输出与文字策略分别验证。识音测试使用合成声音与测试适配器，实体手机的麦克风、扬声器和浏览器供应商的识音质量需要在相应设备上体验。[对话实测 / Dialogue cases](dialogue.md) · [逐局数据 / Simulation results](simulation/README.md) · [语音验证代码 / Audio verification](../test/browser/narration.py)
+
+The screenshot set uses synthetic players and records each screen from a single player's authorized view. The public table never receives a complete role list until the game ends. [圆桌与揭晓截图 / Screenshots](https://github.com/fhw0914/Avalon/tree/qa/immersive-v2-evidence/screenshots)
+
+## 以往版本 / Earlier releases
+
 ## 实时语音与人机升级 / Voice and bots
 
 Node.js 24 的 61 项规则、策略、Web Speech 客户端和 SQLite 集成测试全部通过。另将独立生产 Worker 加载到使用 SQLite 的测试宿主，验证了单人加四位人机的建房、凭证授权的语音入口、麦克风权限策略和源码下载。两份旧版房间数据分别保留了旧大厅以及投票中的身份、已投选票和历史聊天。
