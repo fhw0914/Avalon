@@ -24,7 +24,8 @@ const states=new WeakMap();
 function read(key,fallback) {try{return JSON.parse(localStorage.getItem(key))??fallback}catch{return fallback}}
 function write(key,value) {try{localStorage.setItem(key,JSON.stringify(value))}catch{/* private browsing */}}
 const checked=(v)=>v?' checked':'';
-const phaseAction=new Set(['start','confirm','draft','propose','initialTeam','finalTeam','endVoiceTurn','finishDiscussion','vote','mission','inspect','assassinate','rematch','takeSeat','requestSeatSwap','moveSeat','shuffleSeats','respondSeatRequest','cancelSeatRequest']);
+const handoffActions=new Set(['start','initialTeam','finalTeam','propose','endVoiceTurn','assassinate']);
+const phaseAction=new Set(['skipAbsentSpeaker','start','confirm','draft','propose','initialTeam','finalTeam','endVoiceTurn','finishDiscussion','vote','mission','inspect','assassinate','rematch','takeSeat','requestSeatSwap','moveSeat','shuffleSeats','respondSeatRequest','cancelSeatRequest']);
 function sound() {
   try {
     const Audio=window.AudioContext||window.webkitAudioContext;
@@ -98,6 +99,8 @@ function eventText(s,m){
 }
 function chatRecords(s){
  const {v,t}=s;
+ const channel=v.conversation?.channel??'public', allowed=v.conversation?.canPost??true;
+ const disabled=allowed?'':' disabled';
  let content='';
    content='<div class="rt-chat-list" data-room-scroll="chat" role="log" aria-label="'+esc(t('chat'))+'">'+(v.chat.length?v.chat.map(m=>{
      if(m.event)return '<div class="rt-sys-line">'+icon('flag',13)+'<span>'+esc(eventText(s,m))+'</span></div>';
@@ -107,10 +110,8 @@ function chatRecords(s){
      const label=m.botSpeech?botBadge(s,author?.isBot?author:{botControlled:true}):'';
      const channel=m.channel==='evil'?tag(t('evilChannel'),'evil'):'';
      return '<div class="rt-chat-line"><header><strong>'+esc(byline)+label+channel+'</strong><time>'+esc(prettyTime(s,m.at))+'</time></header><p>'+esc(m.bilingual?.[s.ctx.lang]??m.text)+'</p></div>';
-   }).join(''):'<p class="rt-muted">'+esc(t('noMessages'))+'</p>')+'</div><form class="rt-chat-compose" data-room-form="chat"><input type="text" autocomplete="off" maxlength="500" data-room-input="chat" aria-label="'+esc(t('chat'))+'" placeholder="'+esc(t('say'))+'" value="'+esc(s.chatDraft)+'"><button class="rt-btn rt-primary" type="submit" data-room-action="send">'+icon('send',17)+esc(t('send'))+'</button></form>';
-   if(v.phase==='assassinate'&&v.private.faction==='evil'){
-     content=settingsRow(s,'chatChannel','chatAudience',['evil','public'].map(k=>option(k,t(k==='evil'?'privateChannel':'destPublic'),k===s.chatChannel)).join(''))+content;
-   }
+   }).join(''):'<p class="rt-muted">'+esc(t('noMessages'))+'</p>')+'</div><form class="rt-chat-compose" data-room-form="chat"><input type="text" autocomplete="off" maxlength="500" data-room-input="chat" aria-label="'+esc(t('chat'))+'" placeholder="'+esc(t(allowed?(channel==='evil'?'privateChannel':'say'):'chatPaused'))+'" value="'+esc(s.chatDraft)+'"'+disabled+'><button class="rt-btn rt-primary" type="submit" data-room-action="send"'+disabled+'>'+icon('send',17)+esc(t('send'))+'</button></form>';
+   if(channel==='evil')content='<p class="v4-private-owner">'+icon('lock',14)+esc(t('evilChannel'))+'</p>'+content;
    if(v.settings.botSpeech==='interactive' && allowDictation(s)){
      content+='<div class="rt-speech-bar">'+(s.speech.supportsDictation?btn('dictate',t('dictate'),'chat'):'<small>'+esc(t('dictUnavailable'))+'</small>')+'</div>';
    }
@@ -427,9 +428,6 @@ function setup(root){
    const el=e.target,key=el.dataset.roomInput;
    if(el.dataset.noteId){s.notes[el.dataset.noteId]=el.value;write(localNoteKey(s.v),s.notes);return}
    if(s.modal==='botProfile'&&['difficulty','personality'].includes(key)){s.profile[key]=el.value;return}
-   if(key==='chatChannel'){
-     s.chatByAudience[s.chatChannel]=s.chatDraft;s.chatChannel=el.value;s.chatDraft=s.chatByAudience[el.value]||'';draw(s);return;
-   }
    if(key==='target'){s.target=el.value;draw(s);return}
    if(key==='seatTarget'){resetBotDestination(s,el.value);draw(s);return}
    if(key==='seatNumber'){pickBotDestination(s,Number(el.value));draw(s);return}
@@ -539,17 +537,18 @@ async function act(s,type,data={},onSuccess){
  s.busy=true;draw(s);
  try{
    if(phaseAction.has(type))data.phaseId=v.phaseId;
-   if(['start','initialTeam','finalTeam','propose','endVoiceTurn','assassinate'].includes(type))window.dispatchEvent(new Event('avalon:voice-handoff'));
+   if(handoffActions.has(type))window.dispatchEvent(new Event('avalon:voice-handoff'));
    const result=await s.ctx.act(type,data);
    if(result!==false)onSuccess?.();
  }catch(error){
-   if(['start','initialTeam','finalTeam','propose','endVoiceTurn','assassinate'].includes(type))window.dispatchEvent(new Event('avalon:voice-handoff-rejected'));
+   if(handoffActions.has(type))window.dispatchEvent(new Event('avalon:voice-handoff-rejected'));
    if(s.modal)s.modalError=error?.message||'UNAVAILABLE';
  }finally{s.busy=false;if(s.root.querySelector('.rt-shell'))draw(s)}
 }
 function postChat(s){
  const msg=s.chatDraft.trim();if(!msg||s.busy)return;
- act(s,'chat',{text:msg,channel:s.chatChannel==='evil'?'evil':'public'},()=>{if(s.chatDraft.trim()===msg)s.chatDraft='';});
+ if(s.v.conversation&&!s.v.conversation.canPost)return;
+ act(s,'chat',{text:msg,channel:s.v.conversation?.channel||'public',phaseId:s.v.phaseId,epoch:s.v.voice?.epoch},()=>{if(s.chatDraft.trim()===msg)s.chatDraft='';});
 }
 async function copy(s,text,label){
  try{await navigator.clipboard.writeText(text);s.ctx.toast(s.t(label))}
@@ -579,12 +578,13 @@ async function handle(s,k){
  }
  case 'saveSettings':return act(s,'settings',{settings:s.form},()=>{s.modal=null;s.ctx.toast(t('saved'))});
  case 'prefs':s.modal='prefs';break;
- case 'rules':return s.ctx.rules();
+ case 'rules':closeLocalDialog(s);draw(s);return s.ctx.rules();
  case 'language':return window.dispatchEvent(new CustomEvent('avalon:language',{detail:s.ctx.lang==='en'?'zh':'en'}));
  case 'showCard':s.modal='role';break;
  case 'close':closeLocalDialog(s);break;
  case 'toggleClues':s.cluesHidden=!s.cluesHidden;write(localNoteKey(v)+'.hideClues',s.cluesHidden);break;
- case 'endVoiceTurn':case 'skipVoiceTurn':return act(s,'endVoiceTurn',{epoch:v.voice?.epoch});
+ case 'skipAbsentSpeaker':return act(s,'skipAbsentSpeaker',{epoch:v.voice?.epoch});
+ case 'endVoiceTurn':return act(s,'endVoiceTurn',{epoch:v.voice?.epoch});
  case 'finishDiscussion':return act(s,'finishDiscussion');
  case 'initialTeam':case 'finalTeam':return act(s,k,{quest:v.quest,team:[...v.team]});
  case 'viewReveal':if(!v.reveal)return;s.activeResult={kind:v.reveal.kind,live:true,phaseId:v.phaseId};s.modal='roundReveal';break;
@@ -618,7 +618,7 @@ export function renderRoom(root,view,context){
  if(reset){
    s.cluesHidden=read(localNoteKey(view)+'.hideClues',false);
    s.dictReview=null;s.speechError=null;
-   s.modal=null;s.tab='overview';s.target='';s.chatDraft='';s.chatByAudience={};s.chatChannel=view.phase==='assassinate'&&view.private.faction==='evil'?'evil':'public';s.records.clear();s.closedRecords.clear();s.scrollMem={};s.drawer=false;s.notes=read(localNoteKey(view),{});s.stamp='';
+   s.modal=null;s.tab='overview';s.target='';s.chatDraft='';s.records.clear();s.closedRecords.clear();s.scrollMem={};s.drawer=false;s.notes=read(localNoteKey(view),{});s.stamp='';
  }else if(old.phaseId!==view.phaseId){
    s.target='';if(s.prefs.sound)sound();
    if(old.phase==='assassinate'||view.phase==='assassinate'){

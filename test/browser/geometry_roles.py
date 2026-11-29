@@ -21,9 +21,17 @@ async def run(url,directory=None,executable=None):
             assert seats(moved)[host.pid]==empty
             await host.act('settings',settings={'botCount':1})
             bot=next(p for p in (await host.state())['players'] if p['isBot'])
+            await expect(page.locator(f'[data-lobby-seat="{bot["seat"]}"]')).to_have_attribute('data-seat-occupant',bot['id'])
             moved=await take_seat(host,bot['seat'])
             assert seats(moved)[host.pid]==bot['seat'] and seats(moved)[bot['id']]==empty
             await screenshot(page,directory,'v4-free-seat')
+            await control(page,'arrangeSeats').click()
+            destinations=page.locator('[data-room-input="seatNumber"]')
+            assert str(seats(moved)[host.pid]) not in await destinations.locator('option').evaluate_all('opts=>opts.map(o=>o.value)')
+            new=next(i for i in range(1,6) if i not in seats(moved).values())
+            await destinations.select_option(str(new))
+            moved=await perform(page,'moveSeat')
+            assert seats(moved)[bot['id']]==new
             await host.act('settings',settings={'botCount':0})
             for n in range(5,11):
                 await host.act('settings',settings={'capacity':n,'botCount':n-1})

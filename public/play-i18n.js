@@ -5,6 +5,7 @@ const phrases = {
   finalBoardHint:['任务 {q} · {seat} 号队长确认 {total} 人','Quest {q} · Leader #{seat} confirms {total}'],
   automaticVoice:['大厅自由公聊。正式讨论依座次发言，投票与任务期间静默。','The lobby has open voice. Discussion follows seat order. Voting and quests are quiet.'],
   automaticHandoff:['到时自动交给下一席。不限时发言可由本人结束；掉线时会等待重连。','Timed turns advance automatically. End an unlimited turn yourself. The table allows time to reconnect after a disconnect.'],
+  skipStalled:['跳过无响应席位','Skip inactive seat'],chatPaused:['此时暂停发言','Chat is paused for this seat'],
   unlimited:['不限时','Unlimited'],customSeconds:['自定义时间（5–300 秒）','Custom time (5–300 seconds)'],customTime:['自定义','Custom'],fillBotsShort:['AI 补位','Fill with AI'],
   seatDetails:['座位信息','Seat details'], seatClueFor:['{name} · {clue} · 查看我的私密线索','{name} · {clue} · View my private clue'],
   otherClientsDictate:['此设备不支持口述。其他使用兼容浏览器的玩家仍可在互动模式中口述。','Dictation is unavailable on this device. Players with compatible browsers can dictate in interactive mode.'],

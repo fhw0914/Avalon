@@ -17,7 +17,7 @@ export function transceiverDirection(policy, me) {
   return policy.canSend ? 'sendrecv' : 'recvonly';
 }
 export function channelLabel(view, policy) {
-  if (!view.settings.voiceEnabled) return 'disabled';
+  if (view.settings.voiceEnabled === false) return 'disabled';
   if (view.phase === 'assassinate') return canListen(policy) && policy.channel === 'evil' ? 'assassinTalk' : 'assassinSilent';
   if (!canListen(policy)) {
     if (view.phase === 'reveal') return 'identitySilent';

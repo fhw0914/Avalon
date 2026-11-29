@@ -32,7 +32,7 @@ function run(difficulty,n,preset,rep) {
   }});
   const ids=Array.from({length:n},(_,i)=>'seat'+(i+1));
   const opts=ids.map((_,i)=>({difficulty,personality:styles[(rep+i)%styles.length],rng:random(seed*(i+1)+971*(i+2))}));
-  const room=createRoom('900000',ids[0],'Seat 1',{capacity:n,preset,lady:n>=7,targeting:rep%2===1,voiceMode:rep%2===1?'sequential':'free',extraDiscussion:rep%4===3,botSpeech:'text',takeover:true,takeoverSeconds:15},1);
+  const room=createRoom('900000',ids[0],'Seat 1',{capacity:n,preset,lady:n>=7,targeting:rep%2===1,botSpeech:'text',takeover:true,takeoverSeconds:15},1);
   ids.slice(1).forEach((id,i)=>joinRoom(room,id,'Seat '+(i+2),2));
   ids.forEach(id=>applyAction(room,id,{type:'ready',ready:true},3));
   applyAction(room,ids[0],{type:'start',phaseId:room.phaseId},4);
@@ -58,20 +58,11 @@ function run(difficulty,n,preset,rep) {
       if(!advanceClock(room,now))throw Error('Reveal deadline failed to settle');
       continue;
     }
-    if(room.phase==='discussion' || room.phase==='freeDiscussion'){
-      const shared=viewRoom(room,ids[0],now);
-      const leader=ids.indexOf(room.leaderId);
-      const speaker=shared.discussion.speakerId;
-      const contributors=speaker ? [ids.indexOf(speaker)] : [leader,(leader+1+rep%(n-1))%n];
-      for(const i of contributors){
-        const view=viewRoom(room,ids[i],now);
-        const line=botSpeech(view,opts[i]);
-        recordLine(view,line);
-      }
-      if(speaker){
-        const view=viewRoom(room,speaker,now);
-        submit(speaker,{type:'endVoiceTurn',phaseId:initial,epoch:view.voice.epoch});
-      }else submit(room.leaderId,{type:'finishDiscussion',phaseId:initial});
+    if(room.phase==='discussion'){
+      const speaker=viewRoom(room,ids[0],now).discussion.speakerId;
+      const view=viewRoom(room,speaker,now);
+      recordLine(view,botSpeech(view,opts[ids.indexOf(speaker)]));
+      submit(speaker,{type:'endVoiceTurn',phaseId:initial,epoch:view.voice.epoch});
       continue;
     }
     let progressed=false;

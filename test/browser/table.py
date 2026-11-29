@@ -13,7 +13,8 @@ from round_checks import board_geometry, check_records, lamp, private_card, reco
 
 
 def control(page, action):
-    return page.locator(f'[data-room-action="{action}"]:visible').first
+    selector=f'[data-room-action="{action}"]:visible'
+    return page.locator(f'body:has(dialog[open]) dialog[open] {selector},body:not(:has(dialog[open])) {selector}').first
 
 
 async def set_language(page, value):
@@ -82,6 +83,10 @@ async def run(url, screenshots, executable=None):
                     locale='en-AU' if mobile else 'zh-CN',
                     is_mobile=mobile, has_touch=mobile,
                 )
+                # This isolated client models a browser/network that blocks WebSocket.
+                # It must finish the same live game using authenticated HTTP polling.
+                if idx==2:
+                    await ctx.add_init_script("Object.defineProperty(window,'WebSocket',{value:undefined,configurable:true})")
                 profiles.append(ctx)
                 page = await ctx.new_page()
                 page.set_default_timeout(35_000)
@@ -314,7 +319,7 @@ async def run(url, screenshots, executable=None):
             state = await perform(assassin, 'doStrike', 'assassinate')
             assert state['winner'] == 'evil' and state['ending'] == 'merlinFound'
             assert state['revealed'] == roles
-            await expect(pages[0].locator('.rt-victory')).to_be_visible()
+            await expect(pages[0].locator('dialog[open][data-modal="victory"]')).to_be_visible()
             await expect(pages[0].locator('.rt-shell')).to_have_attribute('data-winning-side','evil')
             await capture(pages[0], screenshots, 'final-reveal')
             state = await perform(pages[0], 'rematch')

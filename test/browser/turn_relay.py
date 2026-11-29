@@ -38,7 +38,7 @@ async def run(url):
                 clients=await room(devices,url,5,2,voiceEnabled=True)
                 await asyncio.gather(*(p.page.evaluate(FORCE_RELAY) for p in clients))
                 await asyncio.gather(*(join_voice(p) for p in clients))
-                await tones_match(clients,[0,1],timeout=85)
+                await tones_match(clients,[p.pid for p in clients],timeout=85)
                 evidence=await asyncio.gather(*(p.page.evaluate('selectedRelay()') for p in clients))
                 assert all(paths and all(path[0:2]==['relay','relay'] and min(path[2:])>0 for path in paths)
                            for paths in evidence),evidence

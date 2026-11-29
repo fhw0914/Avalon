@@ -246,3 +246,101 @@ test('Percival with no Morgana knows Merlin, mixed evil allies see only seat mem
     }
   }
 });
+
+test('unlimited floor persists while present, allows reconnection, and skips an absent seat after its grace period',()=>{
+  const r=setup(5);start(r);initial(r);
+  const current=r.speakingOrder[0],next=r.speakingOrder[1];
+  const v=()=>viewRoom(r,current,T);
+  assert.equal(r.settings.voiceTurnSeconds,0);
+  assert.equal(v().discussion.endsAt,null);
+  assert.equal(v().voice.endsAt,null);
+  const epoch=v().voice.epoch;
+  for(const elapsed of [55_000,110_000,165_000]) {
+    touchPlayer(r,current,T+elapsed);
+    assert.equal(advanceClock(r,T+elapsed),false);
+  }
+  cmd(r,current,'leave',{},T+166_000);
+  assert.equal(advanceClock(r,T+225_999),false);
+  touchPlayer(r,current,T+225_999);
+  assert.equal(v().voice.epoch,epoch);
+  assert.equal(advanceClock(r,T+226_000),false);
+  cmd(r,current,'leave',{},T+226_001);
+  assert.equal(advanceClock(r,T+286_001),true);
+  assert.equal(v().discussion.speakerId,next);
+  assert.notEqual(v().voice.epoch,epoch);
+  touchPlayer(r,current,T+286_005);
+  assert.equal(v().voice.canReceive,true);
+  assert.equal(v().voice.canSend,false);
+  rejects('STALE_PHASE',()=>cmd(r,current,'endVoiceTurn',{epoch},T+286_005));
+});
+
+test('host can recover a long unresponsive floor only at the current epoch without forcing an online speaker timeout',()=>{
+  const r=setup(5);start(r);initial(r);
+  const speaker=r.speakingOrder[0],next=r.speakingOrder[1];
+  const epoch=viewRoom(r,speaker,T).voice.epoch;
+  assert.equal(viewRoom(r,r.hostId,T+299_999).discussion.canSkip,false);
+  rejects('ACCESS',()=>cmd(r,r.hostId,'skipAbsentSpeaker',{epoch},T+299_999));
+  touchPlayer(r,speaker,T+300_000);
+  assert.equal(advanceClock(r,T+300_001),false);
+  assert.equal(viewRoom(r,speaker,T+300_001).discussion.canSkip,false);
+  assert.equal(viewRoom(r,r.hostId,T+300_001).discussion.canSkip,true);
+  rejects('ACCESS',()=>cmd(r,next,'skipAbsentSpeaker',{epoch},T+300_001));
+  cmd(r,r.hostId,'skipAbsentSpeaker',{epoch},T+300_001);
+  assert.equal(viewRoom(r,r.hostId,T+300_001).discussion.speakerId,next);
+  rejects('STALE_PHASE',()=>cmd(r,r.hostId,'skipAbsentSpeaker',{epoch},T+300_002));
+});
+
+test('duration presets and a custom clock expire server-side; previously saved free discussion resumes in strict order',()=>{
+  for(const seconds of [5,30,60,76,90,120,300]) {
+    const r=setup(5,{voiceTurnSeconds:seconds,voiceMode:'free',voiceDuringVote:true,extraDiscussion:true});
+    start(r);initial(r);
+    assert.equal(r.settings.voiceDuringVote,false);
+    assert.equal(r.settings.extraDiscussion,false);
+    const speaker=r.speakingOrder[0],deadline=T+seconds*1000;
+    touchPlayer(r,speaker,deadline-1);
+    assert.equal(advanceClock(r,deadline-1),false);
+    assert.equal(viewRoom(r,speaker,deadline).voice.canSend,false);
+    assert.equal(viewRoom(r,speaker,deadline).conversation.canPost,false);
+    assert.equal(advanceClock(r,deadline),true);
+    assert.equal(viewRoom(r,speaker,deadline).voice.speakerId,r.speakingOrder[1]);
+  }
+  const r=setup(5,{voiceTurnSeconds:90});start(r);initial(r);
+  const teamBefore=[...r.team],id=r.attemptId;
+  Object.assign(r.settings,{voiceMode:'free',voiceDuringVote:true,extraDiscussion:true});
+  r.speechEndsAt=null;
+  assert.equal(advanceClock(r,T+1),true);
+  assert.equal(r.speechEndsAt,T+90_001);
+  assert.equal(r.settings.voiceTurnSeconds,90);
+  assert.equal(r.attemptId,id);
+  assert.equal(viewRoom(r,r.hostId,T+1).discussion.speakerId,r.speakingOrder[0]);
+  r.phase='freeDiscussion';
+  assert.equal(viewRoom(r,r.hostId,T+2).voice.channel,'off');
+  assert.equal(advanceClock(r,T+2),true);
+  assert.equal(r.phase,'finalTeam');
+  assert.deepEqual(r.team,teamBefore);
+});
+
+test('text uses the same private and turn permissions independently of microphone settings, with stale replay denied',()=>{
+  const r=setup(5,{voiceEnabled:false});start(r);initial(r);
+  const speaker=r.speakingOrder[0],listener=r.speakingOrder[1],v=viewRoom(r,speaker,T);
+  assert.equal(v.voice.canSend,false);
+  assert.deepEqual(v.conversation,{channel:'public',canPost:true});
+  assert.equal(viewRoom(r,listener,T).conversation.canPost,false);
+  rejects('ACCESS',()=>cmd(r,listener,'chat',{text:'out of turn'}));
+  cmd(r,speaker,'chat',{text:'My turn without a microphone',epoch:v.voice.epoch});
+  pass(r,T+1);
+  rejects('STALE_PHASE',()=>cmd(r,listener,'chat',{text:'late',epoch:v.voice.epoch},T+2));
+  for(const phase of ['reveal','vote','voteReveal','mission','missionReveal','lady']) {
+    r.phase=phase;
+    assert.deepEqual(viewRoom(r,speaker,T).conversation,{channel:'off',canPost:false},phase);
+    rejects('ACCESS',()=>cmd(r,listener,'chat',{text:'sealed'}));
+  }
+  r.phase='assassinate';
+  const evil=Object.keys(r.roles).find(id=>r.roles[id]==='assassin');
+  const good=Object.keys(r.roles).find(id=>r.roles[id]==='merlin');
+  rejects('ACCESS',()=>cmd(r,good,'chat',{text:'sealed',channel:'evil'},T+1000));
+  rejects('ACCESS',()=>cmd(r,evil,'chat',{text:'sealed',channel:'public'},T+1000));
+  cmd(r,evil,'chat',{text:'private table',channel:'evil'},T+1000);
+  assert.ok(viewRoom(r,evil,T).chat.some(m=>m.text==='private table'));
+  assert.ok(!viewRoom(r,good,T).chat.some(m=>m.text==='private table'));
+});

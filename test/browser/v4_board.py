@@ -51,6 +51,7 @@ async def own_label(page, state):
     own=page.locator(f'.rt-seat[data-seat-id="{state["me"]}"] [data-own-role]')
     await expect(labels).to_have_count(1)
     await expect(own).to_be_visible()
+    await expect(own).to_have_attribute('data-own-role',state['private']['role'])
     await expect(own).to_have_attribute('data-room-action','showCard')
     assert await own.inner_text()
 

@@ -79,7 +79,7 @@ function seatState(v,p) {
   if(v.team.includes(p.id)) {
     classes.push('in-team');
     classes.push(['propose','initialTeam','discussion','freeDiscussion'].includes(v.phase)?'initial-member':'final-member');
-  }else if(v.phase==='finalTeam'&&v.initialTeam?.includes(p.id))classes.push('initial-member');
+  }
   return classes;
 }
 function publicStatus(s,p,states) {
@@ -169,6 +169,7 @@ export function teamPhase(s) {
 }
 export function discussionPanel(s) {
   const {v,t}=s;
+  if(v.discussion?.canSkip)return btn('skipAbsentSpeaker',t('skipStalled'),'clock');
   if(v.discussion?.speakerId)return v.discussion.speakerId===v.me?btn('endVoiceTurn',t('endSpeech'),'check','primary'):'';
   // Older persisted free-discussion games retain a leader-controlled handoff.
   return v.leaderId===v.me?btn('finishDiscussion',t('goToSummary'),'check','primary'):'';

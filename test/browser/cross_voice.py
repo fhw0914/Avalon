@@ -3,7 +3,7 @@ import argparse
 import asyncio
 import json
 from playwright.async_api import async_playwright,expect
-from voice_ai import Client,HERE,enter,join_voice,release_test_room,tones_match,read_tones,BROWSER_FLAGS
+from voice_ai import Client,HERE,enter,voice_btn,release_test_room,tones_match,read_tones,BROWSER_FLAGS
 
 
 async def participant(browser,url,index,code=None,phone=False):
@@ -39,7 +39,15 @@ async def run(url,engine):
             a,b=await asyncio.gather(participant(chrome,url,0),participant(chrome,url,2))
             c,d=await asyncio.gather(participant(other,url,1,a.code,True),participant(other,url,3,b.code,True))
             assert a.code!=b.code
-            await asyncio.gather(*(join_voice(p) for p in (a,b,c,d)))
+            # Firefox throttles animation-frame actionability checks in a background
+            # tab. Focus each independent live UI for its standard keyboard gesture.
+            for p in (a,c,b,d):
+                await p.page.bring_to_front()
+                join=voice_btn(p,'joinMic')
+                await expect(join).to_be_enabled()
+                await join.focus()
+                await join.press('Enter')
+                await expect(voice_btn(p,'mic')).to_have_attribute('aria-pressed','true')
             rooms=((a,c),(b,d))
             await asyncio.gather(*(tones_match(room,{p.pid for p in room},105) for room in rooms))
             for _ in range(4):

@@ -15,7 +15,7 @@ export function assassination(s) {
 }
 export function victory(s) {
   const {v,t}=s,good=v.winner==='good';
-  return '<div class="v4-event-head '+(good?'good':'evil')+'">'+icon(good?'cup':'swords',34)+'<h3>'+esc(t(good?'goodWin':'evilWin'))+'</h3></div>'
+  return '<div class="v4-event-head '+(good?'good':'evil')+'">'+icon(good?'cup':'swords',34)+'<h3 class="rt-victory">'+esc(t(good?'goodWin':'evilWin'))+'</h3></div>'
     +'<p>'+esc(t(v.ending))+'</p>'+(v.targetId?'<p>'+esc(t('target'))+' · '+esc(playerName(s,v.targetId))+'</p>':'');
 }
 export function phaseActions(s) {

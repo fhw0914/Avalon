@@ -73,6 +73,10 @@ test('private role panel, prominent banner and seat marks show only each playerâ
       seen.add(role);
       const actual=s.v.players.filter(p=>known.includes(p.id)).map(p=>String(p.seat));
       assert.deepEqual(attr(privateClues(s),'data-clue-seat'),actual);
+      const ownBoard=numberedTable(s);
+      assert.deepEqual(attr(ownBoard,'data-own-role'),[role]);
+      const ownSeat=ownBoard.split('data-seat-id="'+me.id+'"')[1].split('</div>')[0];
+      assert.ok(ownSeat.includes('data-room-action="showCard" data-own-role="'+role+'"'));
       assert.deepEqual(attr(secretKnowledge(s),'data-known-seat'),actual);
       assert.deepEqual(attr(numberedTable(s),'data-private-seat-mark'),actual.map(()=>knownType));
       const authorized=known.map(id=>s.v.private.knownRoles[id]).filter(Boolean);
@@ -103,7 +107,7 @@ test('private role panel, prominent banner and seat marks show only each playerâ
 });
 
 test('initial/final actions and clockwise order use the same authoritative view with microphone disabled',()=>{
-  const r=create(5,{voiceMode:'sequential',voiceEnabled:false});
+  const r=create(5,{voiceMode:'sequential',voiceEnabled:false,voiceTurnSeconds:30});
   start(r);
   const players=r.players.map(p=>p.id),leader=r.leaderId, team=players.slice(0,2);
   for(const id of players)act(r,id,'confirm');
@@ -115,10 +119,13 @@ test('initial/final actions and clockwise order use the same authoritative view 
     const s=state(r,id);
     assert.equal(s.v.voice.channel,'off');assert.equal(s.v.discussion.speakerId,id);
     const html=discussionPanel(s);
-    assert.deepEqual(attr(html,'data-turn-seat'),order.map(pid=>String(s.v.players.find(p=>p.id===pid).seat)));
-    assert.deepEqual(attr(html,'data-current-speaker'),[id]);
-    assert.deepEqual(attr(html,'data-next-speaker'),[s.v.discussion.nextSpeakerId]);
-    assert.ok(html.includes('data-room-action="skipVoiceTurn"'));assert.ok(!html.includes('data-room-action="finalTeam"'));
+    const table=numberedTable(s);
+    assert.deepEqual(attr(table,'data-current-speaker'),[id]);
+    assert.deepEqual(attr(table,'data-speaker-time'),[id]);
+    assert.ok(!html.includes('data-turn-seat'));
+    assert.ok(html.includes('data-room-action="endVoiceTurn"'));
+    assert.ok(!discussionPanel(state(r,leader)).includes('data-room-action="endVoiceTurn"'));
+    assert.ok(!html.includes('data-room-action="finalTeam"'));
     act(r,id,'endVoiceTurn',{epoch:s.v.voice.epoch});
   }
   assert.equal(r.phase,'finalTeam');assert.ok(teamPhase(state(r,leader)).includes('data-room-action="finalTeam"'));
@@ -129,7 +136,12 @@ test('reveal shows all named team ballots together and only anonymous quest tota
   const r=create(5,{voiceMode:'free',revealSeconds:8});start(r);
   const ids=r.players.map(p=>p.id),l=r.leaderId,team=ids.slice(0,2);
   for(const id of ids)act(r,id,'confirm');
-  act(r,l,'initialTeam',{quest:1,team});act(r,l,'finishDiscussion');act(r,l,'finalTeam',{quest:1,team});
+  act(r,l,'initialTeam',{quest:1,team});
+  while(r.phase==='discussion'){
+    const v=viewRoom(r,l,time);
+    act(r,v.discussion.speakerId,'endVoiceTurn',{epoch:v.voice.epoch});
+  }
+  act(r,l,'finalTeam',{quest:1,team});
   for(const id of ids.slice(0,-1))act(r,id,'vote',{approve:true});
   assert.equal(state(r,l).v.reveal,null);
   act(r,ids.at(-1),'vote',{approve:false});
@@ -182,8 +194,6 @@ test('known allies stay visible through every active phase and end with the game
       action(v.discussion.speakerId,'endVoiceTurn',{epoch:v.voice.epoch});
     }
     check();
-    action(leader,'finishDiscussion');
-    check();
     action(leader,'finalTeam',{quest,team});
     check();
     for(const id of players)action(id,'vote',{approve:true});
@@ -196,7 +206,7 @@ test('known allies stay visible through every active phase and end with the game
     }
   }
   check();
-  assert.deepEqual([...phases].sort(),['reveal','initialTeam','discussion','freeDiscussion','finalTeam','vote','voteReveal','mission','missionReveal','lady','assassinate'].sort());
+  assert.deepEqual([...phases].sort(),['reveal','initialTeam','discussion','finalTeam','vote','voteReveal','mission','missionReveal','lady','assassinate'].sort());
   action(assassin,'assassinate',{target:state(room,assassin).v.private.assassinTargets[0]});
   assert.equal(room.phase,'ended');
   assert.equal(privateClues(state(room,assassin)),'');
@@ -204,8 +214,9 @@ test('known allies stay visible through every active phase and end with the game
 
 test('saved games with the original private view retain the same role-specific clue banner',()=>{
   const room=create(10);
-  delete room.flowVersion;
   start(room);
+  // A saved V1 match already dealt identities before this client reconnected.
+  delete room.flowVersion;
   for(const id of room.players.map(p=>p.id))act(room,id,'confirm');
   assert.equal(room.phase,'propose');
   for(const p of room.players){

@@ -96,7 +96,7 @@ if(typeof window!=='undefined'){
   window.addEventListener('offline',()=>current?.loseLease());
   window.addEventListener('online',()=>current?.context?.refresh?.());
   window.addEventListener('avalon:voice-handoff',()=>current?.suspendHandoff());
-  window.addEventListener('avalon:voice-handoff-rejected',()=>{if(current){current.handoffEpoch='';current.paint();}});
+  window.addEventListener('avalon:voice-handoff-rejected',()=>{if(current){current.handoffEpoch='';current.schedule(0);current.paint();}});
 }
 
 class VoiceRoom {
@@ -124,6 +124,7 @@ class VoiceRoom {
       (this.policy.canSend!==next?.canSend || fresh(this.policy)!==fresh(next) || this.policy.speakerId!==next?.speakerId)){
       this.switchEpoch(next);
     }else this.policy=next;
+    this.watchClock();
     if(first)this.restorePreferences();
     if(context.offline&&this.joined)this.loseLease();
     if(this.joined&&!this.pollTimer&&!this.inFlight&&fresh(this.policy))this.schedule(0);
@@ -210,7 +211,7 @@ class VoiceRoom {
     if(!saved.joined||!this.autoResume||!this.micGranted)return;
     // Listening can be restored after this explicit previous opt-in. Browser
     // autoplay protection may separately require a tap to hear the first sound.
-    this.enter();
+    this.unlock().catch(()=>{});this.enter();
     if(!saved.mic)return;
     const seq=this.micSeq;
     this.readPermission().then(()=>{
@@ -228,7 +229,9 @@ class VoiceRoom {
   }
   suspendHandoff(){
     if(!this.joined||!this.policy?.canSend)return;
-    this.handoffEpoch=this.epoch;this.pendingEpoch='';this.stopInput();this.paint();
+    this.handoffEpoch=this.epoch;this.pendingEpoch='';
+    this.generation++;this.inFlight=null;this.lastSync=0;this.cursor=0;this.needJoin=true;
+    this.autoAttempt=this.generation+'/'+this.epoch;this.clearMedia();this.paint();
   }
   async action(key){
     if(key==='settings'){
@@ -445,7 +448,7 @@ class VoiceRoom {
     this.schedule(1200);this.paint();
   }
   schedule(delay){
-    if(!this.joined||!fresh(this.policy)||this.inFlight||this.context.offline||this.expiredEpoch===this.epoch)return;
+    if(!this.joined||!fresh(this.policy)||this.inFlight||this.context.offline||this.expiredEpoch===this.epoch||this.handoffEpoch===this.epoch)return;
     clearTimeout(this.pollTimer);
     this.pollTimer=setTimeout(()=>{this.pollTimer=null;this.sync();},delay);
   }
@@ -454,7 +457,7 @@ class VoiceRoom {
     return this.context.voiceRequest('/api/rooms/'+this.code+'/voice',{method:'POST',body});
   }
   async sync(){
-    if(!this.joined||!fresh(this.policy)||this.inFlight||this.context.offline||this.expiredEpoch===this.epoch)return;
+    if(!this.joined||!fresh(this.policy)||this.inFlight||this.context.offline||this.expiredEpoch===this.epoch||this.handoffEpoch===this.epoch)return;
     const generation=this.generation;
     this.inFlight={generation};
     const batch=this.outbox.slice(0,30);
@@ -589,12 +592,22 @@ class VoiceRoom {
     p.pc.ontrack=p.pc.onicecandidate=p.pc.onconnectionstatechange=null;p.pc.close();
     this.outbox=this.outbox.filter(s=>s.to!==id);
   }
+  watchClock(){
+    const endsAt=this.policy?.endsAt;
+    if(this.clockEpoch===this.epoch&&this.clockEnd===endsAt)return;
+    this.clockEpoch=this.epoch;this.clockEnd=endsAt;clearTimeout(this.clockTimer);
+    if(endsAt&&this.expiredEpoch!==this.epoch){
+      this.clockTimer=setTimeout(()=>this.expireGrant(),Math.max(0,endsAt-Date.now()));
+    }
+  }
+  expireGrant(){
+    if(!this.policy?.endsAt||Date.now()<this.policy.endsAt||this.expiredEpoch===this.epoch)return;
+    this.expiredEpoch=this.epoch;this.generation++;this.inFlight=null;this.clearMedia();this.lastSync=0;
+    this.context.refresh();this.paint();
+  }
   heartbeat(){
     if(this.joined&&this.lastSync&&Date.now()-this.lastSync>=leaseMs)this.loseLease();
-    if(this.policy?.endsAt&&Date.now()>=this.policy.endsAt&&this.expiredEpoch!==this.epoch){
-      this.expiredEpoch=this.epoch;this.generation++;this.inFlight=null;this.clearMedia();this.lastSync=0;
-      this.context.refresh();this.paint();
-    }
+    this.expireGrant();
     const levels=new Map();
     const ownLevel=this.level(this.localGraph);
     this.meter.value=ownLevel;
@@ -700,7 +713,7 @@ class VoiceRoom {
     }
   }
   destroy(){
-    this.savePreferences();this.exit(false);this.stopTestTone();clearInterval(this.tick);
+    this.savePreferences();this.exit(false);this.stopTestTone();clearTimeout(this.clockTimer);clearInterval(this.tick);
     navigator.mediaDevices?.removeEventListener?.('devicechange',this.offDevices);
     this.audioContext?.close().catch(()=>{});
     this.panel.remove();this.audioBin.remove();if(this.detail.open)this.detail.close();this.detail.remove();

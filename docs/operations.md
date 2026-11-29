@@ -10,9 +10,9 @@
 
 ## 估算一场游戏 / Estimating a game
 
-后台读请求数约等于 **在线玩家数 × 游戏秒数 ÷ 平均轮询间隔（秒）**。例如，8 名玩家在线 45 分钟，若平均每 2 秒轮询一次，单是读取状态就约有 10,800 次请求；还要计入操作、重试、预检和其他房间。实际客户端轮询间隔、后台标签页及网络时延会影响结果。大约每 12 秒更新一次在线心跳，也会产生数据库写入。请根据实际请求和读写行数估算可用场次。
+在线房间优先在 WSS 连接内读取座位状态和交换语音信令。同行提交操作后，服务器发送房间版本提示。前端另有定时校准，以处理跨 Worker 实例更新及计时器。WSS 失败时复用 HTTPS 状态和信令接口，并退避重连。房间修改始终通过带请求 ID 的 HTTPS 操作提交。
 
-Approximate state reads as **connected players × duration in seconds ÷ average polling interval in seconds**. Eight players for 45 minutes at an average two-second interval generate about 10,800 reads, before actions, retries, preflights or other rooms. Heartbeats also cause writes. Check actual Worker and D1 metrics after a representative session before planning a larger event.
+Estimate logical state reads as **connected players × duration ÷ mean refresh interval**, plus reads prompted by revisions. WebSocket application frames, HTTP fallback requests, and D1 reads and writes have different billing measures. Count them separately in the deployment dashboard. Background tabs, room activity, signaling leases, reconnects and heartbeat writes affect actual usage.
 
 部署命令不会切换 Cloudflare 计划。使用已有付费账号或自行开通付费计划时，超出包含量的请求、CPU、读写与存储可能收费。A paid plan or an existing paid account can incur usage charges under the provider's current terms. No paid plan is required by the repository workflow. [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)
 
@@ -46,6 +46,6 @@ The download includes the lockfile, engine preparation and game source, document
 
 ## 语音与人机成本 / Voice and bot costs
 
-全员加入语音后，信令轮询与临时数据库读写会增加托管用量，十人的连接数也会高于小桌。真人语音在浏览器之间传输，AI 策略在游戏后端计算，朗读在听者设备上发起。没有购买媒体服务或大语言模型订阅。使用托管商的语音识别时，以浏览器提供商条款为准。
+公共部署默认使用浏览器 WebRTC 点对点音频和 STUN 地址发现。WebSocket 与 HTTPS 承载房间状态和信令，音频不经过这两个端点。全桌自由通话最多需要 45 对连接，顺序发言时最多是 1 位发言者对 9 位听众。无法接通的设备仍可按当前轮次打字。
 
-Signaling adds polling, registration and message traffic to the hosting account. No paid media service, relay or LLM subscription was enabled. Direct audio uses players' connections. Optional self-hosted relays incur their operator's usual hosting and data charges. [Voice topology and optional TURN environment variables](voice-ai.md)
+Use an existing TURN server for networks that block direct ICE. Set `TURN_URLS` and the backend secret `TURN_SHARED_SECRET` to issue short-lived credentials. A relay consumes bandwidth. An SFU can centrally restrict media forwarding and reduce each speaker’s upstream traffic, and requires ongoing hosting, monitoring and egress. This project has not provisioned a paid relay, SFU or speech service. The relay acceptance workflow can run temporary coturn on a CI runner. Its results concern the test network. See the current evidence for any real-device or cross-network results. [Voice deployment](voice-ai.md) · [Test results](test-results.md)

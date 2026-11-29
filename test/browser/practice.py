@@ -111,7 +111,7 @@ async def run(url):
             while time.monotonic()-start<420:
                 if await step(page)=='ended':break
                 await asyncio.sleep(.3)
-            await expect(page.locator('.rt-victory')).to_be_visible()
+            await expect(page.locator('dialog[open][data-modal="victory"]')).to_be_visible()
             assert not attempted, 'Practice attempted a multiplayer API request'
             stages=await page.evaluate('[...qaStages]')
             assert set(['initialTeam','discussion','finalTeam','vote','voteReveal','ended']) <= set(stages)
