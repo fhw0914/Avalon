@@ -121,6 +121,12 @@ function inference(v,o) {
   const red=EVIL.has(role), redCount=v.deck.filter(r=>EVIL.has(r)).length;
   const hasMordred=v.deck.includes('mordred'), hasOberon=v.deck.includes('oberon'), hasMorgana=v.deck.includes('morgana');
   const known=maskOf(v.private.known,index);
+  // Exact allied cards come only from this seat's private projection. A missing
+  // map in a saved pre-V3 observation retains the original uncertainty.
+  const namedAllies = red && role!=='oberon' ? (v.private.knownRoles ?? {}) : {};
+  const morganaSeat = v.private.known.find(id=>namedAllies[id]==='morgana');
+  const mordredSeat = v.private.known.find(id=>namedAllies[id]==='mordred');
+  const mordredSightMask = role==='mordred' ? mine : mordredSeat ? 1<<index.get(mordredSeat) : 0;
   let mustEvil = red ? mine : 0, mustGood = red ? 0 : mine;
   if (role==='merlin' || (red && role!=='oberon')) mustEvil |= known;
   for(const result of v.private.inspections){
@@ -167,11 +173,14 @@ function inference(v,o) {
     if(!feasible) continue;
     const perceptive=Array(n).fill(0);
     for(const poll of polls){
-      const dirty=count[mask&poll.team], danger=dirty/count[poll.team];
+      const dirty=count[mask&poll.team];
+      // A perceptive Merlin can still endorse a team that includes an invisible Mordred.
+      const visibleDanger=count[mask & ~mordredSightMask & poll.team]/count[poll.team];
+      const danger=dirty/count[poll.team];
       for(let i=0;i<n;i++){
         const bit=1<<i, yes=!!(poll.yes&bit), seated=!!(poll.team&bit), evil=!!(mask&bit);
-        const attentive=(yes ? 1 : -1) * (0.40-danger) - (seated && yes ? 0.06 : 0);
-        perceptive[i]+=attentive+(poll.leader===i ? (0.4-danger)*.7 : 0);
+        const attentive=(yes ? 1 : -1) * (0.40-visibleDanger) - (seated && yes ? 0.06 : 0);
+        perceptive[i]+=attentive+(poll.leader===i ? (0.4-visibleDanger)*.7 : 0);
         if(o.worldSearch){
           // Downweight voting relative to card counts; bluffing, self-selection and bandwagons matter.
           const expected=clamp(.54+(seated?.17:0)+(poll.leader===i?.09:0)+(evil?(dirty?.055:-.075):-.035*dirty),.18,.88);
@@ -189,6 +198,8 @@ function inference(v,o) {
         merlin[i]=Math.exp(clamp(perceptive[i]*o.vote*1.55 + claim + Math.min(2,info[i].evilSuggestions)*o.speech*.45 + (info[i].positive*.06-info[i].contradictions*.12)*o.speech, -3,3));
       }
       if(hasMorgana && evil && !(hiddenSpecial&bit) &&
+          (!morganaSeat || ids[i]===morganaSeat) &&
+          (!namedAllies[ids[i]] || namedAllies[ids[i]]==='morgana') &&
           (role==='morgana'?i===self:i!==self) && (role!=='percival' || (known&bit))){
         morgana[i]=Math.exp(clamp(perceptive[i]*o.vote*.65+info[i].positive*.08*o.speech,-2,2));
       }

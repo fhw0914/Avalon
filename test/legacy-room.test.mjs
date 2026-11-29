@@ -60,6 +60,11 @@ test('unedited v0 in-progress room resumes from sealed vote through normal HTTP,
   assert.equal(v.phaseId,legacy.phaseId);
   assert.equal(v.private.role,legacy.roles.old1);
   assert.equal(v.private.voted,true);
+  const [assassin,minion,merlin,loyal]=await Promise.all(['old4','old3','old1','old2'].map(id=>ok(id)));
+  assert.deepEqual(assassin.private.knownRoles,{old3:'minion'});
+  assert.deepEqual(minion.private.knownRoles,{old4:'assassin'});
+  assert.deepEqual(merlin.private.knownRoles,{});
+  assert.deepEqual(loyal.private.knownRoles,{});
   assert.equal(v.revealed,null);
   assert.equal(v.history.length,0);
   assert.equal(outsider.private.voted,false);

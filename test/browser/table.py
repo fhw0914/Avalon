@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from playwright.async_api import async_playwright, expect
+from round_checks import board_geometry, check_records, lamp, private_card, scene_performance, screenshot
 
 
 def control(page, action):
@@ -117,7 +118,15 @@ async def run(url, screenshots, executable=None):
             await expect(pages[0].locator('.rt-seat.occupied')).to_have_count(5)
             numbers = await pages[0].locator('.rt-seat-number').all_text_contents()
             assert numbers == ['1','2','3','4','5']
-            await capture(pages[0], screenshots, 'v2-numbered-table')
+            await asyncio.gather(scene_performance(pages[0],False),scene_performance(pages[1],True))
+            await board_geometry(pages[0],5)
+            await board_geometry(pages[1],5)
+            await screenshot(pages[0],screenshots,'v3-hall-desktop')
+            await screenshot(pages[0],screenshots,'v3-table-plaques',pages[0].locator('.rt-table-panel'))
+            await screenshot(pages[1],screenshots,'v3-table-mobile',pages[1].locator('.rt-table-panel'))
+            lobby_lamp=await lamp(pages[0])
+            assert lobby_lamp
+
             await asyncio.gather(*(perform(page, 'ready') for page in pages))
             await perform(pages[0], 'start')
             own = await asyncio.gather(*(state_for(i) for i in range(5)))
@@ -125,24 +134,10 @@ async def run(url, screenshots, executable=None):
             evil = {'minion','assassin','morgana','mordred','oberon'}
             captured_private = False
             for page, state in zip(pages, own):
-                assert state['phase'] == 'reveal' and state['revealed'] is None
-                assert all(not {'role','faction','known','token'}.intersection(p) for p in state['players'])
-                role = state['private']['role']
-                if role == 'merlin':
-                    visible = evil - {'mordred'}
-                elif role == 'percival':
-                    visible = {'merlin','morgana'}
-                elif role in evil - {'oberon'}:
-                    visible = evil - {'oberon'}
-                else:
-                    visible = set()
-                known = {pid for pid,r in roles.items() if pid != state['me'] and r in visible}
-                assert set(state['private']['known']) == known
-                card = page.locator('dialog[open] .rt-character')
-                await expect(card).to_be_visible()
-                seats = [str(p['seat']) for p in state['players'] if p['id'] in known]
-                assert await page.locator('[data-known-seat]').evaluate_all(
-                    "els => els.map(e=>e.dataset.knownSeat)") == seats
+                assert state['phase'] == 'reveal'
+                await private_card(page,state,roles)
+                role=state['private']['role']
+                seats=state['private']['known']
                 if role in evil and seats and page != pages[1] and not captured_private:
                     await capture(page, screenshots, 'v2-private-recognition')
                     captured_private = True
@@ -152,6 +147,7 @@ async def run(url, screenshots, executable=None):
 
             captured_clues = False
             for page, v in zip(pages,own):
+                await expect(page.locator('.rt-shell')).to_have_attribute('data-room-phase','initialTeam')
                 clues = page.locator('[data-private-clues]')
                 expected = [str(p['seat']) for p in v['players'] if p['id'] in v['private']['known']]
                 if expected:
@@ -199,7 +195,8 @@ async def run(url, screenshots, executable=None):
 
             positional = [p['id'] for p in state['players']]
             previous_leader = None
-            for attempt, quest in enumerate([1,1,2,3]):
+            saboteur=next(pid for pid,role in roles.items() if role in evil)
+            for attempt, quest in enumerate([1,1,2,3,4]):
                 state = await phase('initialTeam')
                 assert state['quest'] == quest
                 lead = state['leaderId']
@@ -208,8 +205,10 @@ async def run(url, screenshots, executable=None):
                 previous_leader = lead
                 leader = views[lead]
                 members = positional[:state['questSizes'][quest-1]]
+                if attempt==1 and saboteur not in members:
+                    members=members[:-1]+[saboteur]
                 for pid in members:
-                    await perform(leader,'draft',locator=leader.locator(f'button[data-seat-id="{pid}"]'))
+                    await perform(leader,'draft',locator=leader.locator(f'button[data-draft-seat="{pid}"]'))
                 state = await perform(leader,'initialTeam')
                 assert state['phase'] == 'discussion'
                 offset = positional.index(lead)+1
@@ -227,19 +226,21 @@ async def run(url, screenshots, executable=None):
                 assert state['phase'] == 'finalTeam'
                 if attempt == 0:
                     for pid in [members[-1], positional[-1]]:
-                        await perform(leader,'draft',locator=leader.locator(f'button[data-seat-id="{pid}"]'))
+                        await perform(leader,'draft',locator=leader.locator(f'button[data-draft-seat="{pid}"]'))
                     members = members[:-1]+[positional[-1]]
                 state = await perform(leader,'finalTeam')
                 assert state['phase'] == 'vote' and set(state['team']) == set(members)
-                ballot = 'approve' if attempt else 'reject'
+                decisions=[i<2 if not attempt else i!=attempt%5 for i in range(5)]
+                ballots=['approve' if decision else 'reject' for decision in decisions]
                 before = len(state['history'])
-                partial = await perform(pages[0],ballot,'vote')
+                partial = await perform(pages[0],ballots[0],'vote')
                 assert len(partial['history']) == before and partial['phase']=='vote'
                 assert not partial.get('reveal') and not partial.get('votes')
-                await asyncio.gather(*(perform(page,ballot,'vote') for page in pages[1:]))
+                await asyncio.gather(*(perform(page,b,'vote') for page,b in zip(pages[1:],ballots[1:])))
                 state = await phase('voteReveal')
                 vote = state['history'][-1]
-                assert vote['approved'] == bool(attempt) and len(vote['votes']) == 5
+                assert vote['approved'] == bool(attempt)
+                assert vote['votes']=={seat['playerId']:yes for seat,yes in zip(sessions,decisions)}
                 for page in pages:
                     await expect(page.locator('dialog[open] [data-vote-seat]')).to_have_count(5)
                 if not attempt:
@@ -250,12 +251,20 @@ async def run(url, screenshots, executable=None):
                     continue
                 await phase('mission')
                 for pid in members:
-                    state = await perform(views[pid],'playSuccess','mission')
+                    state = await perform(views[pid],'playFail' if attempt==1 and pid==saboteur else 'playSuccess','mission')
                 assert state['phase'] == 'missionReveal'
                 result = state['results'][-1]
-                assert result['success'] and result['failCount'] == 0 and 'cards' not in result
+                failed = int(attempt==1)
+                assert result['success']==(not failed) and result['failCount']==failed and 'cards' not in result
+                await expect(pages[0].locator('.rt-shell')).to_have_attribute('data-quest-result','failure' if failed else 'success')
                 await expect(pages[0].locator('dialog[open] [data-vote-seat]')).to_have_count(0)
             state = await phase('assassinate')
+            await expect(pages[0].locator('.rt-shell')).to_have_attribute('data-room-phase','assassinate')
+            assert (await lamp(pages[0]))!=lobby_lamp
+            regular=[page for i,page in enumerate(pages) if i!=1]
+            assert len(set(await asyncio.gather(*(lamp(page) for page in regular))))==1
+            await screenshot(pages[0],screenshots,'v3-phase-lighting')
+            await check_records(pages[0],pages[1],state,screenshots)
 
             assassin = views[next(pid for pid, role in roles.items() if role == 'assassin')]
             target = next(pid for pid, role in roles.items() if role == 'merlin')
@@ -265,6 +274,7 @@ async def run(url, screenshots, executable=None):
             assert state['winner'] == 'evil' and state['ending'] == 'merlinFound'
             assert state['revealed'] == roles
             await expect(pages[0].locator('.rt-victory')).to_be_visible()
+            await expect(pages[0].locator('.rt-shell')).to_have_attribute('data-winning-side','evil')
             await capture(pages[0], screenshots, 'final-reveal')
             state = await perform(pages[0], 'rematch')
             assert state['phase'] == 'lobby' and state['revealed'] is None
@@ -274,7 +284,7 @@ async def run(url, screenshots, executable=None):
                 await expect(control(page, 'ready')).to_be_visible()
                 await control(page, 'leave').click()
                 await perform(page, 'doLeave', 'leave')
-            print('PASS: five browser profiles; desktop/mobile; invite/code; language; reload; private recognition; clockwise speech with seat changes; rejection/reproposal; four vote reveals; three anonymous Quest reveals; assassination; rematch.')
+            print('PASS: V3 independently scrolling desktop rail, mobile records drawer, correct public ballots and anonymous quest records, hall lighting; five browser profiles; desktop/mobile; invite/code; language; reload; private recognition; clockwise speech with seat changes; rejection/reproposal; five vote reveals; four anonymous Quest reveals (three successes and one sabotage); assassination; rematch.')
         finally:
             await browser.close()
 
@@ -286,3 +296,5 @@ if __name__ == '__main__':
     parser.add_argument('--chromium', help='Optional path to an installed Chromium executable.')
     args = parser.parse_args()
     asyncio.run(run(args.url, args.screenshots, args.chromium))
+    from geometry_roles import run as full_table
+    asyncio.run(full_table(args.url,args.screenshots,args.chromium))

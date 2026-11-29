@@ -99,9 +99,12 @@ async function run() {
   });
   await checkpoint();
   await step('Send a message, ready up, start and privately confirm all five role cards',async()=>{
+    await click(host,'[data-records-tab=chat]');
+    await click(mobile,'[data-records-open]');await click(mobile,'[data-records-tab=chat]');
     await input(host,'[data-room-input=chat]','The Round Table is ready.');
     await click(host,action('send'));
     await wait(()=>doc(mobile).body.textContent.includes('The Round Table is ready.'),'Room chat did not synchronize.');
+    await click(mobile,'[data-records-panel] [data-records-close]');
     await Promise.all(frames.map(f=>click(f,action('ready'))));
     await click(host,action('start'));
     await Promise.all(frames.map(async(f,i)=>{
@@ -131,7 +134,7 @@ async function run() {
     await step('Attempt '+(i+1)+': initial team, clockwise discussion, final team and simultaneous votes',async()=>{
       const leader=await wait(()=>frames.find(f=>$(f,action('initialTeam'))),'Missing current leader.');
       for(const pid of seats.slice(0,size)) {
-        const pick='button[data-seat-id="'+pid+'"]';
+        const pick='button[data-draft-seat="'+pid+'"]';
         await click(leader,pick);
         await wait(()=>$(leader,pick)?.getAttribute('aria-pressed')==='true','Team did not synchronize.');
       }

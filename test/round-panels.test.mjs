@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {applyAction,createRoom,joinRoom,viewRoom,advanceClock} from '../server/game.mjs';
 import {roomText} from '../public/play-i18n.js';
-import {numberedTable,privateClues,secretKnowledge,discussionPanel,roundResult,resultRecord,teamPhase} from '../public/round-panels.js';
+import {numberedTable,seatReadback,privateClues,secretKnowledge,discussionPanel,roundResult,resultRecord,teamPhase} from '../public/round-panels.js';
 
 const time=1_900_000_000_000;
 function create(capacity=10,settings={}) {
@@ -27,12 +27,40 @@ test('waiting table preserves the seat numbers of everyone around a real empty s
   act(r,'p3','leave');
   const html=numberedTable(state(r,'p1'));
   assert.deepEqual(attr(html,'data-seat-number'),['1','2','3','4','5']);
-  assert.match(html,/class="rt-seat rt-seat-v2 empty" data-seat-number="3"/);
+  assert.match(html,/class="rt-seat empty" data-seat-number="3"/);
   assert.ok(html.includes('First &lt;player&gt;'));assert.ok(!html.includes('First <player>'));
   act(r,'p1','moveSeat',{target:'p1',seat:3});
   const moved=numberedTable(state(r,'p1','zh'));
   assert.match(moved,/data-seat-id="p1" data-seat-number="3"/);
-  assert.match(moved,/class="rt-seat rt-seat-v2 empty" data-seat-number="1"/);
+  assert.match(moved,/class="rt-seat empty" data-seat-number="1"/);
+});
+
+test('all table sizes pair each outer nickname with a separate clockwise brass number',()=>{
+  for(let n=5;n<=10;n++) {
+    const r=create(n), table=numberedTable(state(r,'p1'));
+    const seats=Array.from({length:n},(_,i)=>String(i+1));
+    assert.deepEqual(attr(table,'data-plaque-seat'),seats);
+    assert.deepEqual(attr(table,'data-seat-number'),seats);
+    assert.deepEqual(attr(table,'data-public-seat'),r.players.map(p=>p.id));
+    for(const clutter of ['rt-avatar','data-seat-mic','rt-human-badge','rt-online','rt-seat-meta']){
+      assert.ok(!table.includes(clutter));
+    }
+    start(r);
+    for(const p of r.players)act(r,p.id,'confirm');
+    const s=state(r,r.leaderId);
+    const editable=numberedTable(s);
+    assert.deepEqual(attr(editable,'data-plaque-player'),r.players.map(p=>p.id));
+    assert.deepEqual(attr(editable,'data-draft-seat'),r.players.map(p=>p.id));
+    assert.deepEqual(attr(editable,'data-public-seat'),[]);
+    const first=r.players[0].id;
+    act(r,r.leaderId,'draft',{quest:1,team:[first]});
+    const draft=numberedTable(state(r,r.leaderId));
+    assert.match(draft,/data-plaque-player="[^"]+" aria-label="[^"]*" aria-pressed="true"/);
+    assert.ok(draft.includes('data-draft-seat="'+first+'" aria-pressed="true"'));
+    assert.ok(!draft.match(/<button[^>]*data-draft-seat[^>]*>[^<]*<button/));
+    assert.equal(seatReadback(s,'missing'),null);
+    assert.ok(seatReadback(s,first)[1].includes('First &lt;player&gt;'));
+  }
 });
 
 test('private role panel, prominent banner and seat marks show only each playerâ€™s legally visible seats',()=>{
@@ -47,6 +75,18 @@ test('private role panel, prominent banner and seat marks show only each playerâ
       assert.deepEqual(attr(privateClues(s),'data-clue-seat'),actual);
       assert.deepEqual(attr(secretKnowledge(s),'data-known-seat'),actual);
       assert.deepEqual(attr(numberedTable(s),'data-private-seat-mark'),actual.map(()=>knownType));
+      const authorized=known.map(id=>s.v.private.knownRoles[id]).filter(Boolean);
+      const card=secretKnowledge(s),banner=privateClues(s),board=numberedTable(s);
+      assert.deepEqual(attr(card,'data-known-role'),authorized);
+      assert.deepEqual(attr(banner,'data-known-role'),authorized);
+      assert.deepEqual(attr(board,'data-private-seat'),known);
+      assert.deepEqual(attr(card,'data-known-player'),known);
+      assert.deepEqual(attr(board,'data-known-role'),[]);
+      for(const name of authorized){
+        assert.ok(banner.includes(s.t(name)));assert.ok(card.includes(s.t(name)));
+      }
+      if(['merlin','percival','loyal','oberon'].includes(role))assert.equal(authorized.length,0);
+      else assert.equal(authorized.length,known.length);
       assert.equal(attr(privateClues({...s,cluesHidden:true}),'data-clue-seat').length,0);
       assert.equal(attr(numberedTable({...s,cluesHidden:true}),'data-private-seat-mark').length,0);
       assert.ok(privateClues(s).includes('data-private-clues'));
