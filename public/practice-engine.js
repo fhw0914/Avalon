@@ -550,7 +550,7 @@ function releasePlayback(room,id) {
   }
 }
 const PHASE = {
-  ready:'lobby', settings:'lobby', kick:'lobby', moveSeat:'lobby',shuffleSeats:'lobby', botProfile:'lobby', start:'lobby',
+  ready:'lobby', settings:'lobby', fillBots:'lobby', kick:'lobby', moveSeat:'lobby',shuffleSeats:'lobby', botProfile:'lobby', start:'lobby',
   endVoiceTurn:'propose',
   confirm:'reveal', draft:'propose', propose:'propose', vote:'vote', mission:'mission',
   inspect:'lady', assassinate:'assassinate', rematch:'ended',
@@ -568,11 +568,11 @@ function applyAction(room, id, action, now = Date.now(), controller = 'human') {
   if (has(phases,action.type)) {
     const expected = phases[action.type];
     requireThat(Array.isArray(expected)?expected.includes(room.phase):room.phase===expected,'WRONG_PHASE');
-    if (!['settings', 'ready', 'kick', 'botProfile','moveSeat','shuffleSeats'].includes(action.type)) {
+    if (!['settings', 'fillBots', 'ready', 'kick', 'botProfile','moveSeat','shuffleSeats'].includes(action.type)) {
       requireThat(action.phaseId === room.phaseId, 'STALE_PHASE');
     }
   }
-  if (['settings', 'kick', 'botProfile', 'start','moveSeat','shuffleSeats'].includes(action.type)) requireThat(id === room.hostId, 'HOST_ONLY');
+  if (['settings', 'fillBots', 'kick', 'botProfile', 'start','moveSeat','shuffleSeats'].includes(action.type)) requireThat(id === room.hostId, 'HOST_ONLY');
   switch (action.type) {
     case 'moveSeat': case 'shuffleSeats':
       adjustSeats(room,action);
@@ -592,9 +592,13 @@ function applyAction(room, id, action, now = Date.now(), controller = 'human') {
       requireThat(typeof action.ready === 'boolean', 'BAD_INPUT');
       player.ready = action.ready;
       break;
+    case 'fillBots':
     case 'settings': {
-      const settings = normalizeSettings(room.settings, action.settings);
       const humanCount = room.players.filter(p => !p.isBot).length;
+      const filling = action.type === 'fillBots';
+      if (filling && room.players.length === room.settings.capacity) break;
+      const update = filling ? {botCount: room.settings.capacity - humanCount} : action.settings;
+      const settings = normalizeSettings(room.settings, update);
       requireThat(settings.capacity >= humanCount + settings.botCount, 'INVALID_CONFIG');
       if (JSON.stringify(settings) !== JSON.stringify(room.settings)) {
         for (const p of room.players) {

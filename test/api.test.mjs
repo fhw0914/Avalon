@@ -212,6 +212,47 @@ test('closing and reopening the local server preserves the same authenticated ro
   assert.equal(view.me,peer.playerId);
 });
 
+test('host fill recalculates open seats when a join commits during the request', async t => {
+  const db = openLocalDatabase(':memory:');
+  t.after(() => db.close());
+  const connect = database => client((route, init) =>
+    handleApi(new Request('https://game.example' + route, init), {DB: database}));
+  const c = connect(db);
+  const host = await c.create('Host', {capacity: 10, botCount: 1});
+  const peers = await Promise.all(['Two','Three','Four','Five'].map(name => c.join(host.code, name)));
+  assert.equal((await c.action(peers[0], {type: 'fillBots'})).body.error, 'HOST_ONLY');
+  const originalBot = host.state.players.find(p => p.isBot).id;
+
+  // Let a sixth human commit after fill reads the room and before its first conditional write.
+  let lateSeat;
+  const racing = connect({prepare(sql) {
+    const prepared = db.prepare(sql);
+    if (!sql.startsWith('UPDATE avalon_rooms')) return prepared;
+    return {bind(...args) {
+      const write = prepared.bind(...args);
+      return {async run() {
+        if (!lateSeat) lateSeat = await c.join(host.code, 'Six');
+        return write.run();
+      }};
+    }};
+  }});
+  const {state: full} = await racing.act(host, {type: 'fillBots'});
+  assert.ok(full.players.some(p => p.id === lateSeat.playerId));
+  assert.ok(full.players.some(p => p.id === originalBot));
+  assert.equal(full.players.length, 10);
+  assert.equal(full.settings.botCount, 4);
+  assert.equal(full.players.filter(p => p.isBot).length, 4);
+  assert.equal((await c.action(host, {type: 'settings', settings: {botCount: 5}})).body.error, 'INVALID_CONFIG');
+
+  await Promise.all([host, ...peers, lateSeat].map(p => c.act(p, {type:'ready', ready:true})));
+  const {state: again} = await c.act(host, {type: 'fillBots'});
+  assert.deepEqual(again.players.map(p => p.id), full.players.map(p => p.id));
+  assert.deepEqual(again.chat, full.chat);
+  assert.ok(again.players.every(p => p.ready));
+  await c.act(host, {type:'start', phaseId:again.phaseId});
+  assert.equal((await c.action(host, {type:'fillBots'})).body.error, 'WRONG_PHASE');
+});
+
 test('racing ten simultaneous commands retry stale updates against real SQLite', async t => {
   const db = openLocalDatabase(':memory:');
   t.after(()=>db.close());

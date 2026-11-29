@@ -103,7 +103,7 @@ async def run(url):
             await perform(page, 'send', 'chat')
             await expect(page.locator('.rt-chat-line p').last).to_have_text('My microphone is unavailable.')
             await close_drawer(page)
-            lobby = await perform(page, 'fillBots', 'settings')
+            lobby = await perform(page, 'fillBots')
             assert sum(p['isBot'] for p in lobby['players']) == 4
             await expect(page.locator('.rt-seat .rt-bot-badge')).to_have_count(4)
             await assert_fits(page)
