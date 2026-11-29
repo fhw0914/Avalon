@@ -92,10 +92,16 @@ async def board_geometry(page,capacity):
         if(Math.min(a.right,b.right)-Math.max(a.left,b.left)>1 &&
            Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1)error.push(n+' intersects '+m);
       }
-      return {error,width:innerWidth,overflow:document.documentElement.scrollWidth-innerWidth};
+      const scrollWidth=document.documentElement.scrollWidth;
+      const offenders=[...document.body.querySelectorAll('*')].map(e=>{
+        const r=e.getBoundingClientRect();
+        if(r.width<1 || r.right<=innerWidth+1 || r.left>=scrollWidth)return null;
+        return {tag:e.tagName,cls:String(e.className).slice(0,90),x:Math.round(r.left),right:Math.round(r.right),w:Math.round(r.width)};
+      }).filter(Boolean).sort((a,b)=>b.right-a.right).slice(0,14);
+      return {error,width:innerWidth,scrollWidth,overflow:scrollWidth-innerWidth,offenders};
     }""",capacity)
     assert not result['error'],f'{capacity} seats at {result["width"]}px: {result["error"]}'
-    assert result['overflow']<=1
+    assert result['overflow']<=1, f'{capacity} seats: {result}'
 
 
 async def screenshot(page,directory,name,locator=None):

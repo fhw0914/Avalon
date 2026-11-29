@@ -309,10 +309,11 @@ async def run(url, screenshots, executable=None):
     if performance_errors:raise ExceptionGroup('Scene measurement',performance_errors)
 
 
-async def complete_suite(url,screenshots,executable):
+async def complete_suite(url,screenshots,executable,scope):
     from geometry_roles import run as full_table
     failures=[]
-    for suite in (run,full_table):
+    suites={'all':(run,full_table),'five':(run,),'geometry':(full_table,)}
+    for suite in suites[scope]:
         try:
             await suite(url,screenshots,executable)
         except Exception as failure:
@@ -326,5 +327,6 @@ if __name__ == '__main__':
     parser.add_argument('url', help='Full URL of a running test deployment, including the repository path.')
     parser.add_argument('--screenshots', type=Path)
     parser.add_argument('--chromium', help='Optional path to an installed Chromium executable.')
+    parser.add_argument('--suite', choices=['all','five','geometry'], default='all')
     args = parser.parse_args()
-    asyncio.run(complete_suite(args.url,args.screenshots,args.chromium))
+    asyncio.run(complete_suite(args.url,args.screenshots,args.chromium,args.suite))

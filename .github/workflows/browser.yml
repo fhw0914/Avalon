@@ -10,7 +10,12 @@ concurrency:
   group: browser-acceptance-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  five-players:
+  browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [five, geometry]
+    name: Browser ${{ matrix.suite }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -27,26 +32,27 @@ jobs:
         run: |
           python -m pip install "playwright>=1.50,<2"
           python -m playwright install --with-deps chromium
-      - name: Play a five-player game in isolated browser profiles
+      - name: Run isolated browser scenario
         env:
           AVALON_DB: ':memory:'
+          SUITE: ${{ matrix.suite }}
         run: |
           node server/local.mjs --port 8787 > runner-game.log 2>&1 &
           game_pid=$!
           trap 'kill "$game_pid" 2>/dev/null || true' EXIT
           curl --retry 12 --retry-delay 1 --retry-connrefused --fail --silent http://127.0.0.1:8787/ > /dev/null
-          python test/browser/table.py http://127.0.0.1:8787/ --screenshots test-results
+          python test/browser/table.py http://127.0.0.1:8787/ --screenshots test-results --suite "$SUITE"
       - name: Save screenshot artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: avalon-browser-screenshots
+          name: avalon-browser-screenshots-${{ matrix.suite }}
           path: test-results/*.png
           if-no-files-found: ignore
           retention-days: 7
   publish-synthetic-screenshots:
     if: github.event_name == 'push' && github.ref == 'refs/heads/feature/round-table-v3' && github.repository == 'fhw0914/Avalon'
-    needs: five-players
+    needs: browser
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -56,8 +62,9 @@ jobs:
           path: evidence
       - uses: actions/download-artifact@v4
         with:
-          name: avalon-browser-screenshots
+          pattern: avalon-browser-screenshots-*
           path: captures
+          merge-multiple: true
       - name: Store synthetic-room screenshots on the evidence branch
         working-directory: evidence
         shell: bash

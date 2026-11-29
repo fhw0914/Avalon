@@ -13,12 +13,19 @@ async def run(url,directory=None,executable=None):
         try:
             host=await setup_client(browser,url,0)
             page=host.page
+            layout_errors=[]
             for n in range(5,11):
                 await host.act('settings',settings={'capacity':n,'botCount':n-1})
                 await expect(page.locator('.rt-seat.occupied')).to_have_count(n)
                 for width,height in [(1440,1000),(1100,900),(390,844),(320,700)]:
                     await page.set_viewport_size({'width':width,'height':height})
-                    await board_geometry(page,n)
+                    try:
+                        await board_geometry(page,n)
+                    except AssertionError as failure:
+                        layout_errors.append(failure)
+                        print(f'FAIL geometry n={n} requested={width}x{height}: {failure}',flush=True)
+                        await screenshot(page,directory,f'diagnostic-layout-{n}-{width}')
+
                 if n==10:
                     await page.set_viewport_size({'width':390,'height':844})
                     await screenshot(page,directory,'v3-ten-mobile',page.locator('.rt-table-panel'))
@@ -70,6 +77,8 @@ async def run(url,directory=None,executable=None):
                 await asyncio.gather(*(p.act('vote',v,approve=False) for p in group))
             await await_phase(host,'ended')
             await release_test_room(group)
+            print('PASS ten authenticated special-role projections, shuffle, own private readback and refresh, five rejected attempts, cleanup.',flush=True)
+            if layout_errors:raise ExceptionGroup('Responsive board measurements',layout_errors)
             print('PASS all 5–10 table layouts at 320, 390, 1100 and 1440 px, all names and numbers disjoint and clockwise; ten independent exact-role views, shuffle, refresh, marker, five rejected proposals and synthetic-room cleanup.',flush=True)
         finally:
             await browser.close()

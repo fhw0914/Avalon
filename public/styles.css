@@ -37,3 +37,11 @@ button,input,select,textarea{font:inherit}button{cursor:pointer;color:inherit}bu
 .hero-actions .practice-link{display:inline-flex;align-items:center;gap:7px;border:0;border-bottom:1px solid #a98c55;padding:4px 1px;margin:0 4px;align-self:center;background:transparent;color:#efe2bb;font:inherit;cursor:pointer}
 .hero-actions .practice-link:hover{color:#fff5da;border-color:currentColor}
 @media(max-width:600px){.hero-actions{row-gap:10px}.hero-actions .practice-link{flex-basis:auto;min-height:34px}}
+@media(max-width:360px) {
+  .header-inner {width:calc(100% - 12px);gap:4px}
+  .wordmark {font-size:18px;letter-spacing:.075em;gap:4px}
+  .wordmark img {width:21px;height:29px}
+  .main-nav {gap:3px}
+  .header-controls {margin-left:0}
+  #language {padding-inline:5px;gap:3px}
+}
