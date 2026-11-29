@@ -26,7 +26,7 @@ OBSERVER = """() => {
 }"""
 
 
-async def setup(browser, url, lang, audio=False, probe=None, before_game=None):
+async def setup(browser, url, lang, audio=False, probe=None, interactive=False):
     context = await browser.new_context(viewport={'width':1240,'height':850},locale='en-US')
     script='('+OBSERVER+')();'
     if probe:script+='('+probe+')();'
@@ -49,13 +49,12 @@ async def setup(browser, url, lang, audio=False, probe=None, before_game=None):
     await page.locator('[data-room-input="revealSeconds"]').fill('2')
     await page.locator('[data-settings-tab="aiPlayers"]').click()
     await page.locator('[data-room-input="botSpeed"]').select_option('fast')
-    await page.locator('[data-room-input="botSpeech"]').select_option('interactive' if before_game and audio else 'tts' if audio else 'text')
+    await page.locator('[data-room-input="botSpeech"]').select_option('interactive' if interactive else 'tts' if audio else 'text')
     await control(page,'saveSettings').click()
     await expect(page.locator('dialog[open]')).to_have_count(0)
     if audio:
         await page.locator('[data-ai-audio="enable"]').click()
         await page.wait_for_function('window.qaSeatView?.private.playbackEnabled')
-    if before_game:await before_game(page)
     await control(page,'ready').click()
     await control(page,'start').click()
     await expect(page.locator('dialog[open] .rt-character')).to_be_visible()

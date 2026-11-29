@@ -104,3 +104,75 @@ test('reveal shows all named team ballots together and only anonymous quest tota
   assert.equal(attr(result,'data-vote-seat').length,0);
   assert.ok(!result.includes('individualCards'));assert.equal(resultRecord(next,'mission',0).successCount,2);
 });
+
+test('known allies stay visible through every active phase and end with the game',()=>{
+  const room=create(7,{lady:true,extraDiscussion:true,voiceMode:'sequential',revealSeconds:2});
+  assert.equal(privateClues(state(room,'p1')),'');
+  start(room);
+  const players=room.players.map(p=>p.id);
+  const assassin=players.find(id=>state(room,id).v.private.role==='assassin');
+  const opening=state(room,assassin).v;
+  const knownSeats=opening.players.filter(p=>opening.private.known.includes(p.id)).map(p=>String(p.seat));
+  assert.ok(knownSeats.length);
+  const phases=new Set();
+  let now=time;
+  function check() {
+    const s=state(room,assassin);
+    phases.add(room.phase);
+    assert.deepEqual(attr(privateClues(s),'data-clue-seat'),knownSeats,room.phase);
+    assert.deepEqual(attr(numberedTable(s),'data-private-seat-mark'),knownSeats.map(()=>'evilAllies'),room.phase);
+  }
+  function action(id,type,fields={}) {
+    applyAction(room,id,{...fields,type,phaseId:room.phaseId},now);
+  }
+  function reveal() {
+    now=room.revealState.endsAt;
+    advanceClock(room,now);
+  }
+  check();
+  for(const id of players)action(id,'confirm');
+  for(let quest=1;quest<=3;quest++) {
+    const leader=room.leaderId;
+    const team=players.slice(0,state(room,assassin).v.questSizes[quest-1]);
+    check();
+    action(leader,'initialTeam',{quest,team});
+    while(room.phase==='discussion'){
+      check();
+      const v=viewRoom(room,assassin,now);
+      action(v.discussion.speakerId,'endVoiceTurn',{epoch:v.voice.epoch});
+    }
+    check();
+    action(leader,'finishDiscussion');
+    check();
+    action(leader,'finalTeam',{quest,team});
+    check();
+    for(const id of players)action(id,'vote',{approve:true});
+    check(); reveal(); check();
+    for(const id of team)action(id,'mission',{success:true});
+    check(); reveal();
+    if(room.phase==='lady'){
+      check();
+      action(room.ladyId,'inspect',{target:players.find(id=>id!==room.ladyId&&!room.ladyUsed.includes(id))});
+    }
+  }
+  check();
+  assert.deepEqual([...phases].sort(),['reveal','initialTeam','discussion','freeDiscussion','finalTeam','vote','voteReveal','mission','missionReveal','lady','assassinate'].sort());
+  action(assassin,'assassinate',{target:state(room,assassin).v.private.assassinTargets[0]});
+  assert.equal(room.phase,'ended');
+  assert.equal(privateClues(state(room,assassin)),'');
+});
+
+test('saved games with the original private view retain the same role-specific clue banner',()=>{
+  const room=create(10);
+  delete room.flowVersion;
+  start(room);
+  for(const id of room.players.map(p=>p.id))act(room,id,'confirm');
+  assert.equal(room.phase,'propose');
+  for(const p of room.players){
+    const s=state(room,p.id,'zh'), expected=privateClues(s);
+    const expectedMarks=attr(numberedTable(s),'data-private-seat-mark');
+    delete s.v.private.knownType;
+    assert.equal(privateClues(s),expected);
+    assert.deepEqual(attr(numberedTable(s),'data-private-seat-mark'),expectedMarks);
+  }
+});

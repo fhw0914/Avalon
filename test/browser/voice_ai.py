@@ -177,6 +177,18 @@ async def mixed(browser,url,n,h):
     human_ids={p.pid for p in players}
     assert len(v['players'])==n
     assert len(set(x['id'] for x in v['players'])-human_ids)==n-h
+    if n==10:
+        for width in (1100,390):
+            await host.page.set_viewport_size({'width':width,'height':860})
+            await expect(host.page.locator('.rt-seat.occupied')).to_have_count(10)
+            overlapping=await host.page.locator('.rt-seat.occupied').evaluate_all("""nodes=>{
+              const seats=nodes.map(n=>[n.dataset.seatNumber,n.getBoundingClientRect()]);
+              return seats.flatMap(([id,a],i)=>seats.slice(i+1).filter(([,b])=>
+                Math.min(a.right,b.right)-Math.max(a.left,b.left)>1 &&
+                Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1).map(([j])=>[id,j]));
+            }""")
+            assert not overlapping,f'Overlapping {width}px seat cards: {overlapping}'
+        await host.page.set_viewport_size({'width':1230,'height':860})
     match_start=time.monotonic()
     await start_game(players)
     phases=set(); chatter=False

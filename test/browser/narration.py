@@ -135,13 +135,13 @@ async def run(url,lang):
             await control(page,'finishDictation').click()
             review=page.locator('[data-room-input="transcript"]')
             await expect(review).to_have_value(decoded)
-            assert not await page.evaluate('qaSeatView.chat.some(m=>m.playerId===qaSeatView.me)')
+            assert not await page.evaluate('q=>qaSeatView.chat.some(m=>m.playerId===qaSeatView.me&&m.text===q)',question)
             await review.fill(question)
             await control(page,'postDictation').click()
         else:
             await page.locator('[data-room-input="chat"]').fill(question)
             await control(page,'send').click()
-        await page.wait_for_function('q=>qaSeatView.chat.some(m=>m.text===q)',arg=question)
+        await page.wait_for_function('q=>qaSeatView.chat.some(m=>m.playerId===qaSeatView.me&&m.text===q.normalize("NFKC"))',arg=question)
     meter=OutputMeter()
     await meter.start()
     try:
@@ -150,19 +150,28 @@ async def run(url,lang):
                 ignore_default_args=['--mute-audio'],args=['--autoplay-policy=no-user-gesture-required'])
             try:
                 probe='() => {('+PROBE+')();'+('('+ADAPTER+')();' if lang=='en' else '')+'}'
-                _,page,attempted=await setup(browser,url,lang,audio=True,probe=probe,before_game=ask)
+                _,page,attempted=await setup(browser,url,lang,audio=True,probe=probe,interactive=lang=='en')
                 start=time.monotonic();speakers=set();seen=set()
-                reply_heard=False
+                reply_heard=False;asked=False
                 while time.monotonic()-start<270 and (len(speakers)<2 or not reply_heard):
                     pid=await verify_line(page,lang,seen,meter)
                     if pid:
                         speakers.add(pid)
                         reply_heard=await page.evaluate("""({question,seen})=>{
-                          const q=qaSeatView.chat.find(m=>m.text===question);
+                          const q=qaSeatView.chat.find(m=>m.playerId===qaSeatView.me&&m.text===question.normalize("NFKC"));
                           const target=qaSeatView.players.find(p=>p.seat===3);
                           return !!q&&qaSeatView.chat.some(m=>m.replyTo===q.id&&m.playerId===target.id&&seen.includes(m.id));
                         }""",{'question':question,'seen':list(seen)})
-                    if not pid:await step(page)
+                    if not pid:
+                        can_ask=await page.evaluate('''() => {
+                          const v=qaSeatView;
+                          return ['initialTeam','discussion','finalTeam','freeDiscussion'].includes(v.phase) &&
+                            v.voice.canSend && !v.playback && !document.querySelector('dialog[open]');
+                        }''')
+                        if can_ask and not asked:
+                            await ask(page)
+                            asked=True
+                        await step(page)
                     await asyncio.sleep(.1)
                 assert len(speakers)>=2, f'Heard {len(speakers)} distinct bot seats'
                 assert reply_heard,'The addressed player did not audibly answer the verified question'

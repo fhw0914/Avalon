@@ -164,6 +164,17 @@ async def run(url, screenshots, executable=None):
                 assert marks == expected
                 if v['private']['faction']=='evil' and expected and page != pages[1] and not captured_clues:
                     await capture(page,screenshots,'v2-private-table-clues')
+                    await set_language(page,'en')
+                    assert await clues.locator('[data-clue-seat]').evaluate_all('els=>els.map(e=>e.dataset.clueSeat)')==expected
+                    await capture(page,screenshots,'v2-private-table-clues-en')
+                    await set_language(page,'zh')
+                    if screenshots:
+                        await page.set_viewport_size({'width':390,'height':844})
+                        await clues.scroll_into_view_if_needed()
+                        assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                        await page.screenshot(path=screenshots/'v2-private-table-clues-mobile-zh.png')
+                        await page.set_viewport_size({'width':1440,'height':1000})
+
                     captured_clues = True
                     await control(page,'toggleClues').click()
                     await expect(page.locator('[data-clue-seat]')).to_have_count(0)
