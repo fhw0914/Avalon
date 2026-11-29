@@ -134,14 +134,14 @@ test('phase policies, server speaker clock, early end and timeouts rotate author
   assert.equal(voiceView(room,b,6999).endsAt,7000);
   const bot=voiceView(room,c,7000);
   assert.equal(bot.speakerId,c);assert.equal(bot.canSend,false);
-  assert.equal(voiceView(room,a,12000).mode,'free');assert.ok(voiceView(room,b,12000).canSend);
+  assert.equal(voiceView(room,a,12000).mode,'free');assert.equal(voiceView(room,b,12000).channel,'off');
   for(const phase of ['reveal','vote','mission','lady']){
     room.phase=phase;assert.equal(voiceView(room,a,20000).channel,'off');
   }
-  room.phase='vote';room.settings.voiceDuringVote=true;assert.ok(voiceView(room,b,20000).canSend);
+  room.phase='vote';room.settings.voiceDuringVote=true;assert.equal(voiceView(room,b,20000).canSend,false);
   room.phase='ended';assert.ok(voiceView(room,b,20000).canSend);
   room.settings.voiceEnabled=false;assert.equal(voiceView(room,b,20000).channel,'off');
-  assert.throws(()=>validateVoiceSettings({...VOICE_DEFAULTS,voiceTurnSeconds:0}),{code:'INVALID_CONFIG'});
+  assert.throws(()=>validateVoiceSettings({...VOICE_DEFAULTS,voiceTurnSeconds:4}),{code:'INVALID_CONFIG'});
 });
 test('TURN credentials expire, are HMAC-signed per room and seat, and do not expose the server secret',async()=>{
   const env={TURN_URLS:'turn:example.org:3478?transport=udp,turns:example.org:5349',TURN_SHARED_SECRET:'test-only'};
@@ -237,4 +237,44 @@ test('maximum 36-signal batch and concurrent game writes stay inside D1 free inv
   assert.deepEqual((await l.voice(host)).peers,[]);
   const remaining=await l.db.prepare('SELECT count(*) AS count FROM avalon_voice_signals WHERE room=?').bind(host.code).first();
   assert.equal(remaining.count,0);
+});
+
+test('every room stage enforces V4.1 sender and receiver admission, including old settings and revocation on handoff',async t=>{
+  const l=lab(t),seats=await l.room(5);
+  const [leader,speaker,listener,oberon,assassin]=seats;
+  let oldEpoch='';
+  for(const phase of ['lobby','reveal','initialTeam','discussion','finalTeam','vote','voteReveal','mission','missionReveal','lady','assassinate','ended']) {
+    await l.stage(seats,phase,room=>{
+      Object.assign(room.settings,{voiceDuringVote:true,voiceTurnSeconds:0});
+      room.leaderId=leader.playerId;
+      room.roles=Object.fromEntries(seats.map((p,i)=>[p.playerId,['merlin','loyal','percival','oberon','assassin'][i]]));
+      room.speakingOrder=[speaker,listener,oberon,assassin,leader].map(s=>s.playerId);
+      room.speechIndex=0;room.speechEndsAt=null;
+    });
+    const publicFloor=['initialTeam','discussion','finalTeam'].includes(phase);
+    const floor=phase==='discussion'?speaker:leader;
+    const audience=['lobby','ended'].includes(phase)||publicFloor?seats:phase==='assassinate'?[oberon,assassin]:[];
+    const senders=publicFloor?[floor]:audience;
+    if(oldEpoch) assert.equal((await l.voice(leader,{epoch:oldEpoch})).error,'STALE_PHASE',phase);
+    oldEpoch=leader.epoch;
+    await Promise.all(seats.map(p=>l.voice(p,{},true)));
+    for(const seat of seats){
+      const v=await l.voice(seat);
+      assert.equal(v.status,200);
+      assert.equal(v.voice.canSend,senders.includes(seat),phase);
+      assert.equal(v.voice.canReceive,audience.includes(seat),phase);
+      const peers=audience.filter(other=>other!==seat && audience.includes(seat) &&
+        (!publicFloor || seat===floor || other===floor));
+      assert.deepEqual(v.peers.map(p=>p.id).sort(),peers.map(p=>p.playerId).sort(),phase);
+      if(!audience.includes(seat)) assert.deepEqual(v.signals,[]);
+    }
+    if(publicFloor) {
+      const recipient=seats.find(p=>p!==floor);
+      for(const direction of ['recvonly','sendrecv']) {
+        assert.equal((await l.voice(floor,{signals:[signal(recipient,{data:sdp.replace('recvonly',direction)})]})).error,'ACCESS');
+      }
+      assert.equal((await l.voice(floor,{signals:[signal(recipient,{data:sdp.replace('recvonly','sendonly')})]})).status,200);
+      assert.equal((await l.voice(recipient)).signals[0].from,floor.playerId);
+    }
+  }
 });

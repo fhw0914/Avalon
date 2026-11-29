@@ -10,7 +10,7 @@ export function canDictate(view, now = Date.now()) {
 }
 function audible(view, message, now) {
   const voice = view?.voice;
-  if (!voice || !message?.botSpeech || view.settings.botSpeech === 'text') return false;
+  if (!voice || voice.canReceive===false || !message?.botSpeech || view.settings.botSpeech === 'text') return false;
   if (!['public', 'evil'].includes(voice.channel) || voice.channel !== (message.channel || 'public')) return false;
   if (message.phaseId && message.phaseId !== view.phaseId) return false;
   if (message.epoch && message.epoch !== voice.epoch) return false;
@@ -113,7 +113,7 @@ export function createRoomSpeech({getState,onAction,onChange,onResult,onError,wi
     if(id!==sessionKey){clearCurrent();queue=[];stopInput(false);seen=ids;sessionKey=id;last=null;completed.clear();}
     if(contextKey!==key){
       clearCurrent();queue=[];completed.clear();ackRetry=0;
-      if(last?.msg.channel==='evil')last=null;
+      last=null;
     }
     let resumePausedId='';
     if(language&&language!==state.lang&&current?.kind!=='test'){
@@ -121,6 +121,9 @@ export function createRoomSpeech({getState,onAction,onChange,onResult,onError,wi
       if(old?.msg){queue.unshift(old.msg);if(old.phase==='paused')resumePausedId=old.msg.id;}
     }
     language=state.lang;contextKey=key;
+    if(current && current.kind!=='test' && !audible(v,current.msg,clock())) {
+      clearCurrent();queue=[];
+    }
     const textOnly=v.settings.botSpeech==='text';
     const silence=!fresh(state)||state.read===false||doc.hidden||globalMute()||(textOnly&&current?.kind!=='test');
     if(silence&&current){
@@ -180,8 +183,7 @@ export function createRoomSpeech({getState,onAction,onChange,onResult,onError,wi
   function canReplayLast(state){
     if(!last||!state?.view||!fresh(state))return false;
     const v=state.view,m=last.msg;
-    if(v.settings.botSpeech==='text'||(m.channel||'public')!==v.voice?.channel||!v.chat.some(x=>x.id===m.id))return false;
-    return m.channel!=='evil'||(v.phase==='assassinate'&&m.phaseId===v.phaseId);
+    return audible(v,m,clock()) && last.key===speechKey(v) && v.chat.some(x=>x.id===m.id);
   }
   function replay(){
     const state=getState();

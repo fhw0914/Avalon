@@ -143,18 +143,20 @@ export async function handleVoice(db, env, code, key, body) {
     return {voice,peers:[],signals:[]};
   }
   if (body.epoch !== voice.epoch) fail('STALE_PHASE');
-  if (voice.channel === 'off') {
+  if (!voice.canReceive) {
     if (body.signals?.length) fail('ACCESS');
     return {voice,peers:[],signals:[]};
   }
   const outgoing = body.signals ?? [];
   for (const item of outgoing) {
     if (!eligibleVoicePeer(room,id,item.to,voice,now)) fail('ACCESS');
-    if (!voice.canSend && item.kind !== 'ice') {
-      // An absent direction means sendrecv in SDP. A listener may negotiate only
-      // receiving (or inactive) media; the speaker's client also drops incoming tracks.
+    if (voice.speakerId && item.kind !== 'ice') {
+      // Require an unambiguous one-way grant in both peers' descriptions. SDP
+      // without a direction defaults to sendrecv; a media directive can also
+      // override a session-level one. Reject contradictory declarations.
       const directions = item.data.split(/\r?\n/).filter(line => /^a=(sendrecv|sendonly|recvonly|inactive)$/i.test(line));
-      if (!directions.length || directions.some(d => !/^a=(recvonly|inactive)$/i.test(d))) fail('ACCESS');
+      const permitted = voice.canSend ? 'a=sendonly' : 'a=recvonly';
+      if (!directions.length || !directions.every(line=>[permitted,'a=inactive'].includes(line.toLowerCase()))) fail('ACCESS');
     }
   }
   const roster = await peersAndEnrollment(db,code,id,body,now);

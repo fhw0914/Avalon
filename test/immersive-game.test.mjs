@@ -82,9 +82,8 @@ test('every rejected attempt and resolved Quest rotates leadership and regenerat
     const v=viewRoom(r,'h1',clock),oldLeader=r.leaderId,order=v.discussion.order;
     initial(r,clock);
     for(let i=0;i<5;i++) pass(r,clock);
-    assert.equal(r.phase,'freeDiscussion');
-    rejects('NOT_LEADER',()=>cmd(r,order[0],'finishDiscussion',{},clock));
-    cmd(r,oldLeader,'finishDiscussion',{},clock);
+    assert.equal(r.phase,'finalTeam');
+    rejects('WRONG_PHASE',()=>cmd(r,oldLeader,'finishDiscussion',{},clock));
     const swapped=ids(r).slice(-2);
     cmd(r,oldLeader,'finalTeam',{quest:1,team:swapped},clock);
     for(const p of r.players.slice(0,-1)) cmd(r,p.id,'vote',{approve:attempt===3},clock);
@@ -128,17 +127,17 @@ test('every rejected attempt and resolved Quest rotates leadership and regenerat
   assert.equal(r.leaderId,reveal.nextLeaderId);
 });
 
-test('free mode has distinct initial discussion and locked final proposal; its reveal duration is configurable',()=>{
+test('deprecated free mode still runs initial, clockwise and locked final proposal stages with configurable reveals',()=>{
   const r=setup(5,{voiceMode:'free',revealSeconds:3,targeting:true});
   start(r);
   const leader=r.leaderId;
   cmd(r,leader,'initialTeam',{quest:3,team:team(r)});
   assert.equal(r.phase,'discussion');
-  assert.equal(viewRoom(r,'h2',T).discussion.speakerId,null);
+  assert.equal(viewRoom(r,'h2',T).discussion.speakerId,r.speakingOrder[0]);
   rejects('WRONG_PHASE',()=>cmd(r,leader,'finalTeam',{quest:3,team:team(r)}));
-  rejects('NOT_LEADER',()=>cmd(r,'h2','finishDiscussion'));
+  rejects('WRONG_PHASE',()=>cmd(r,'h2','finishDiscussion'));
   rejects('WRONG_PHASE',()=>cmd(r,leader,'draft',{quest:3,team:team(r)}));
-  cmd(r,leader,'finishDiscussion');
+  while(r.phase==='discussion') pass(r,T);
   rejects('ILLEGAL_QUEST',()=>cmd(r,leader,'finalTeam',{quest:1,team:team(r)}));
   cmd(r,leader,'finalTeam',{quest:3,team:team(r)});
   for(const id of ids(r)) cmd(r,id,'vote',{approve:true});
@@ -148,14 +147,19 @@ test('free mode has distinct initial discussion and locked final proposal; its r
 test('lobby gaps, swaps, shuffle and shrinking capacity respect stable seat numbers and prevent midgame moves',()=>{
   const r=createRoom('645109','host','Host',{capacity:8},T);
   joinRoom(r,'bob','Bob',T);
-  cmd(r,'host','moveSeat',{target:'bob',seat:8});
+  cmd(r,'bob','takeSeat',{seat:8,occupant:null});
   joinRoom(r,'ann','Ann',T);
   assert.deepEqual(viewRoom(r,'host',T).players.map(p=>[p.id,p.seat]),[['host',1],['ann',2],['bob',8]]);
-  cmd(r,'host','moveSeat',{target:'ann',seat:1});
+  cmd(r,'ann','requestSeatSwap',{target:'host',seat:1});
+  cmd(r,'host','respondSeatRequest',{id:viewRoom(r,'host',T).private.seatRequest.id,accept:true});
   assert.deepEqual(viewRoom(r,'bob',T).players.map(p=>[p.id,p.seat]),[['ann',1],['host',2],['bob',8]]);
   rejects('HOST_ONLY',()=>cmd(r,'bob','moveSeat',{target:'host',seat:4}));
+  rejects('SEAT_CHANGED',()=>cmd(r,'host','settings',{settings:{capacity:5}}));
+  cmd(r,'bob','takeSeat',{seat:4,occupant:null});
   cmd(r,'host','settings',{settings:{capacity:5,botCount:2,takeover:true,takeoverSeconds:15}});
   cmd(r,'host','shuffleSeats');
+  const shuffle=viewRoom(r,'bob',T).private.seatRequest.id;
+  for(const id of ['ann','bob']) cmd(r,id,'respondSeatRequest',{id:shuffle,accept:true});
   const seats=Object.fromEntries(viewRoom(r,'bob',T).players.map(p=>[p.id,p.seat]));
   assert.deepEqual(Object.values(seats).sort((a,b)=>a-b),[1,2,3,4,5]);
   start(r);
@@ -241,4 +245,102 @@ test('Percival with no Morgana knows Merlin, mixed evil allies see only seat mem
       } else assert.deepEqual(v.private.known,[]);
     }
   }
+});
+
+test('unlimited floor persists while present, allows reconnection, and skips an absent seat after its grace period',()=>{
+  const r=setup(5);start(r);initial(r);
+  const current=r.speakingOrder[0],next=r.speakingOrder[1];
+  const v=()=>viewRoom(r,current,T);
+  assert.equal(r.settings.voiceTurnSeconds,0);
+  assert.equal(v().discussion.endsAt,null);
+  assert.equal(v().voice.endsAt,null);
+  const epoch=v().voice.epoch;
+  for(const elapsed of [55_000,110_000,165_000]) {
+    touchPlayer(r,current,T+elapsed);
+    assert.equal(advanceClock(r,T+elapsed),false);
+  }
+  cmd(r,current,'leave',{},T+166_000);
+  assert.equal(advanceClock(r,T+225_999),false);
+  touchPlayer(r,current,T+225_999);
+  assert.equal(v().voice.epoch,epoch);
+  assert.equal(advanceClock(r,T+226_000),false);
+  cmd(r,current,'leave',{},T+226_001);
+  assert.equal(advanceClock(r,T+286_001),true);
+  assert.equal(v().discussion.speakerId,next);
+  assert.notEqual(v().voice.epoch,epoch);
+  touchPlayer(r,current,T+286_005);
+  assert.equal(v().voice.canReceive,true);
+  assert.equal(v().voice.canSend,false);
+  rejects('STALE_PHASE',()=>cmd(r,current,'endVoiceTurn',{epoch},T+286_005));
+});
+
+test('host can recover a long unresponsive floor only at the current epoch without forcing an online speaker timeout',()=>{
+  const r=setup(5);start(r);initial(r);
+  const speaker=r.speakingOrder[0],next=r.speakingOrder[1];
+  const epoch=viewRoom(r,speaker,T).voice.epoch;
+  assert.equal(viewRoom(r,r.hostId,T+299_999).discussion.canSkip,false);
+  rejects('ACCESS',()=>cmd(r,r.hostId,'skipAbsentSpeaker',{epoch},T+299_999));
+  touchPlayer(r,speaker,T+300_000);
+  assert.equal(advanceClock(r,T+300_001),false);
+  assert.equal(viewRoom(r,speaker,T+300_001).discussion.canSkip,false);
+  assert.equal(viewRoom(r,r.hostId,T+300_001).discussion.canSkip,true);
+  rejects('ACCESS',()=>cmd(r,next,'skipAbsentSpeaker',{epoch},T+300_001));
+  cmd(r,r.hostId,'skipAbsentSpeaker',{epoch},T+300_001);
+  assert.equal(viewRoom(r,r.hostId,T+300_001).discussion.speakerId,next);
+  rejects('STALE_PHASE',()=>cmd(r,r.hostId,'skipAbsentSpeaker',{epoch},T+300_002));
+});
+
+test('duration presets and a custom clock expire server-side; previously saved free discussion resumes in strict order',()=>{
+  for(const seconds of [5,30,60,76,90,120,300]) {
+    const r=setup(5,{voiceTurnSeconds:seconds,voiceMode:'free',voiceDuringVote:true,extraDiscussion:true});
+    start(r);initial(r);
+    assert.equal(r.settings.voiceDuringVote,false);
+    assert.equal(r.settings.extraDiscussion,false);
+    const speaker=r.speakingOrder[0],deadline=T+seconds*1000;
+    touchPlayer(r,speaker,deadline-1);
+    assert.equal(advanceClock(r,deadline-1),false);
+    assert.equal(viewRoom(r,speaker,deadline).voice.canSend,false);
+    assert.equal(viewRoom(r,speaker,deadline).conversation.canPost,false);
+    assert.equal(advanceClock(r,deadline),true);
+    assert.equal(viewRoom(r,speaker,deadline).voice.speakerId,r.speakingOrder[1]);
+  }
+  const r=setup(5,{voiceTurnSeconds:90});start(r);initial(r);
+  const teamBefore=[...r.team],id=r.attemptId;
+  Object.assign(r.settings,{voiceMode:'free',voiceDuringVote:true,extraDiscussion:true});
+  r.speechEndsAt=null;
+  assert.equal(advanceClock(r,T+1),true);
+  assert.equal(r.speechEndsAt,T+90_001);
+  assert.equal(r.settings.voiceTurnSeconds,90);
+  assert.equal(r.attemptId,id);
+  assert.equal(viewRoom(r,r.hostId,T+1).discussion.speakerId,r.speakingOrder[0]);
+  r.phase='freeDiscussion';
+  assert.equal(viewRoom(r,r.hostId,T+2).voice.channel,'off');
+  assert.equal(advanceClock(r,T+2),true);
+  assert.equal(r.phase,'finalTeam');
+  assert.deepEqual(r.team,teamBefore);
+});
+
+test('text uses the same private and turn permissions independently of microphone settings, with stale replay denied',()=>{
+  const r=setup(5,{voiceEnabled:false});start(r);initial(r);
+  const speaker=r.speakingOrder[0],listener=r.speakingOrder[1],v=viewRoom(r,speaker,T);
+  assert.equal(v.voice.canSend,false);
+  assert.deepEqual(v.conversation,{channel:'public',canPost:true});
+  assert.equal(viewRoom(r,listener,T).conversation.canPost,false);
+  rejects('ACCESS',()=>cmd(r,listener,'chat',{text:'out of turn'}));
+  cmd(r,speaker,'chat',{text:'My turn without a microphone',epoch:v.voice.epoch});
+  pass(r,T+1);
+  rejects('STALE_PHASE',()=>cmd(r,listener,'chat',{text:'late',epoch:v.voice.epoch},T+2));
+  for(const phase of ['reveal','vote','voteReveal','mission','missionReveal','lady']) {
+    r.phase=phase;
+    assert.deepEqual(viewRoom(r,speaker,T).conversation,{channel:'off',canPost:false},phase);
+    rejects('ACCESS',()=>cmd(r,listener,'chat',{text:'sealed'}));
+  }
+  r.phase='assassinate';
+  const evil=Object.keys(r.roles).find(id=>r.roles[id]==='assassin');
+  const good=Object.keys(r.roles).find(id=>r.roles[id]==='merlin');
+  rejects('ACCESS',()=>cmd(r,good,'chat',{text:'sealed',channel:'evil'},T+1000));
+  rejects('ACCESS',()=>cmd(r,evil,'chat',{text:'sealed',channel:'public'},T+1000));
+  cmd(r,evil,'chat',{text:'private table',channel:'evil'},T+1000);
+  assert.ok(viewRoom(r,evil,T).chat.some(m=>m.text==='private table'));
+  assert.ok(!viewRoom(r,good,T).chat.some(m=>m.text==='private table'));
 });

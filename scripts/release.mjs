@@ -13,7 +13,7 @@ const allowed = {
   '.github/workflows': ['.yml', '.yaml'],
   docs: ['.md', '.png', '.webp', '.jpg', '.jpeg', '.csv'], drizzle: ['.sql', '.json'],
   public: ['.html', '.js', '.css', '.svg', '.webp', '.png', '.jpg', '.woff2', '.woff', '.ttf', '.ico', '.pdf', '.docx'],
-  scripts: ['.mjs'], server: ['.mjs'], test: ['.mjs', '.js', '.html', '.py', '.md', '.json'],
+  scripts: ['.mjs'], server: ['.mjs'], test: ['.mjs', '.js', '.html', '.py', '.md', '.json', '.sh'],
 };
 const omitDirs = new Set(['node_modules', '__pycache__', 'dist', 'outputs', 'test-results', 'playwright-report','speech-engine']);
 

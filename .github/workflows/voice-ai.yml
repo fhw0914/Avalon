@@ -1,7 +1,7 @@
 name: Voice and AI acceptance
 on:
   push:
-    branches: [main, feature/round-table-v3]
+    branches: [main, feature/round-table-v4]
   workflow_run:
     workflows: ['Publish Pages and verify live game']
     branches: [gh-pages]
@@ -45,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [mixed-five, mixed-ten, voice-ten, voice-phases, permission, native-capture, practice, speech-en, speech-zh]
+        suite: [mixed-five, mixed-ten, voice-ten, voice-phases, voice-firefox, voice-webkit, permission, native-capture, practice, speech-en, speech-zh]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,11 +60,16 @@ jobs:
           python-version: '3.12'
       - run: |
           python -m pip install 'playwright>=1.50,<2'
-          python -m playwright install --with-deps chromium
+          case "${{ matrix.suite }}" in
+            voice-firefox) python -m playwright install --with-deps chromium firefox ;;
+            voice-webkit) python -m playwright install --with-deps chromium webkit ;;
+            *) python -m playwright install --with-deps chromium ;;
+          esac
       - name: Test audio or mixed seats
         env:
           CHECK_TARGET: ${{ github.event_name == 'workflow_run' && 'live-pages' || inputs.target || 'local' }}
           SUITE: ${{ matrix.suite }}
+          AVALON_QA_SCENES: ${{ matrix.suite == 'voice-phases' && 'test-results' || '' }}
           AVALON_DB: ':memory:'
         run: |
           case "$CHECK_TARGET" in
@@ -86,7 +91,9 @@ jobs:
             pulseaudio --start --exit-idle-time=-1
             pactl load-module module-null-sink sink_name=avalon_ci > /dev/null
             pactl set-default-sink avalon_ci
-            if [[ "$SUITE" == speech-* ]]; then
+            if [[ "$SUITE" == voice-firefox || "$SUITE" == voice-webkit ]]; then
+              xvfb-run -a python test/browser/cross_voice.py "$GAME_URL" "${SUITE#voice-}"
+            elif [[ "$SUITE" == speech-* ]]; then
               if [[ "$SUITE" == speech-en ]]; then
                 sudo apt-get -qq install -y espeak-ng ffmpeg > /dev/null
                 python -m pip install 'pocketsphinx>=5.0,<6'
@@ -100,6 +107,32 @@ jobs:
           else
             python test/browser/voice_ai.py "$SUITE" "$GAME_URL"
           fi
+      - uses: actions/upload-artifact@v4
+        if: matrix.suite == 'voice-phases' && success()
+        with:
+          name: avalon-live-audio-scenes
+          path: test-results/v4-*-voice-live.png
+          if-no-files-found: error
+          retention-days: 7
+  publish-audio-scenes:
+    needs: browser
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/round-table-v4' && github.repository == 'fhw0914/Avalon'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: qa-round-table-v4-pngs
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          name: avalon-live-audio-scenes
+          path: captures
+      - name: Store verified audio screenshots
+        run: bash evidence/test/browser/store-screenshots.sh media "$GITHUB_WORKSPACE/captures" "$GITHUB_WORKSPACE/evidence"
   mobile-webkit:
     name: iPhone WebKit lobby, AI and listen-only
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'local')

@@ -140,7 +140,7 @@ async function run() {
       }
       await click(leader,action('initialTeam'));
       await wait(()=>$(host,'[data-current-speaker]'),'No speaker appeared.');
-      if(i===0)await checkpoint(host,'[data-speech-order]');
+      if(i===0)await checkpoint(host,'.rt-seat.turn-current');
       while(!frames.some(f=>$(f,action('finalTeam')))){
         const current=await wait(()=>frames.find(f=>$(f,action('endVoiceTurn'))) ||
           frames.find(f=>$(f,action('finalTeam'))),'Missing speaker or leader.');
@@ -162,7 +162,7 @@ async function run() {
     const killer=frames[roles.indexOf('assassin')],merlin=roles.indexOf('merlin');
     await input(killer,'[data-room-input=target]',seats[merlin]);
     await click(killer,action('strike'));await click(killer,action('doStrike'));
-    await Promise.all(frames.map(f=>wait(()=>$(f,'.rt-victory.evil'),'A client did not reach the Evil victory screen.')));
+    await Promise.all(frames.map(f=>wait(()=>$(f,'[data-winning-side=evil] dialog[open][data-modal=victory]'),'A client did not reach the Evil victory screen.')));
   });
   await checkpoint();
   await step('Rematch returns the full table to the waiting room',async()=>{

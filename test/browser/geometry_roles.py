@@ -4,6 +4,7 @@ from playwright.async_api import async_playwright, expect
 
 from round_checks import board_geometry, private_card, screenshot
 from table import control, perform, set_language
+from v4_board import take_seat, requests, seats, own_label, same_seat_race
 from voice_ai import setup_client, start_game, await_phase, release_test_room
 
 
@@ -14,10 +15,28 @@ async def run(url,directory=None,executable=None):
             host=await setup_client(browser,url,0)
             page=host.page
             layout_errors=[]
+            initial=await host.state()
+            empty=next(i for i in range(1,6) if i not in seats(initial).values())
+            moved=await take_seat(host,empty)
+            assert seats(moved)[host.pid]==empty
+            await host.act('settings',settings={'botCount':1})
+            bot=next(p for p in (await host.state())['players'] if p['isBot'])
+            await expect(page.locator(f'[data-lobby-seat="{bot["seat"]}"]')).to_have_attribute('data-seat-occupant',bot['id'])
+            moved=await take_seat(host,bot['seat'])
+            assert seats(moved)[host.pid]==bot['seat'] and seats(moved)[bot['id']]==empty
+            await screenshot(page,directory,'v4-free-seat')
+            await control(page,'arrangeSeats').click()
+            destinations=page.locator('[data-room-input="seatNumber"]')
+            assert str(seats(moved)[host.pid]) not in await destinations.locator('option').evaluate_all('opts=>opts.map(o=>o.value)')
+            new=next(i for i in range(1,6) if i not in seats(moved).values())
+            await destinations.select_option(str(new))
+            moved=await perform(page,'moveSeat')
+            assert seats(moved)[bot['id']]==new
+            await host.act('settings',settings={'botCount':0})
             for n in range(5,11):
                 await host.act('settings',settings={'capacity':n,'botCount':n-1})
                 await expect(page.locator('.rt-seat.occupied')).to_have_count(n)
-                for width,height in [(1440,1000),(1100,900),(390,844),(320,700)]:
+                for width,height in [(1920,1080),(1440,900),(1366,768),(1100,900),(390,844),(320,700)]:
                     await page.set_viewport_size({'width':width,'height':height})
                     try:
                         await board_geometry(page,n)
@@ -28,12 +47,14 @@ async def run(url,directory=None,executable=None):
 
                 if n==10:
                     await page.set_viewport_size({'width':390,'height':844})
-                    await screenshot(page,directory,'v3-ten-mobile',page.locator('.rt-table-panel'))
+                    await screenshot(page,directory,'v4-ten-mobile',page.locator('.rt-table-panel'))
             await page.set_viewport_size({'width':1440,'height':1000})
-            await host.act('settings',settings={'botCount':0,'preset':'recommended','voiceMode':'free','revealSeconds':2})
-            others=await asyncio.gather(*(setup_client(browser,url,i,host.code) for i in range(1,10)))
-            group=[host,*others]
-            await perform(page,'shuffleSeats')
+            await host.act('settings',settings={'botCount':0,'preset':'recommended','revealSeconds':2})
+            guest=await setup_client(browser,url,1,host.code)
+            await same_seat_race(host,guest)
+            others=await asyncio.gather(*(setup_client(browser,url,i,host.code) for i in range(2,10)))
+            group=[host,guest,*others]
+            await requests(group,directory)
             before=await host.state()
             order={p['id']:p['seat'] for p in before['players']}
             await start_game(group)
@@ -45,9 +66,12 @@ async def run(url,directory=None,executable=None):
             for p,v in zip(group,projections):
                 await private_card(p.page,v,roles)
                 assert {pl['id']:pl['seat'] for pl in v['players']}==order
-                if p==chosen:await screenshot(p.page,directory,'v3-private-card',p.page.locator('dialog[open]'))
+                if p==chosen:await screenshot(p.page,directory,'v4-private-card',p.page.locator('dialog[open]'))
             await asyncio.gather(*(perform(p.page,'confirm') for p in group))
             await expect(chosen.page.locator('.rt-shell')).to_have_attribute('data-room-phase','initialTeam')
+            await expect(chosen.page.locator('[data-lobby-seat]')).to_have_count(0)
+            for client,view in zip(group,projections):
+                await own_label(client.page,view)
             own=await chosen.state()
             mapped=own['private']['knownRoles']
             banner=chosen.page.locator('[data-private-clues]')
@@ -57,7 +81,7 @@ async def run(url,directory=None,executable=None):
                 await expect(chip.locator('[data-known-role]')).to_have_attribute('data-known-role',r)
             await chosen.page.set_viewport_size({'width':1440,'height':1000})
             await chosen.page.evaluate('scrollTo(0,0)')
-            await screenshot(chosen.page,directory,'v3-private-board')
+            await screenshot(chosen.page,directory,'v4-private-board')
             ally=next(iter(mapped))
             await chosen.page.locator(f'[data-private-seat="{ally}"]').click()
             await expect(chosen.page.locator(f'dialog[open] [data-known-player="{ally}"] [data-known-role]')).to_have_attribute('data-known-role',mapped[ally])
@@ -66,13 +90,15 @@ async def run(url,directory=None,executable=None):
             await expect(chosen.page.locator('[data-private-clues] [data-known-role]')).to_have_count(len(mapped))
             assert (await chosen.state())['private']['knownRoles']==mapped
             # Close this synthetic room through normal authenticated game actions.
-            # Free-discussion mode lets a real leader release the floor immediately.
             for i in range(5):
                 v=await await_phase(host,'initialTeam')
                 lead=next(p for p in group if p.pid==v['leaderId'])
                 team=[p['id'] for p in v['players'][:v['questSizes'][v['quest']-1]]]
                 v=await lead.act('initialTeam',v,quest=v['quest'],team=team)
-                v=await lead.act('finishDiscussion',v)
+                for pid in v['discussion']['order'][:-1]:
+                    speaker=next(p for p in group if p.pid==pid)
+                    assert v['discussion']['speakerId']==pid
+                    v=await speaker.act('endVoiceTurn',v,epoch=v['voice']['epoch'])
                 v=await lead.act('finalTeam',v,quest=v['quest'],team=team)
                 await asyncio.gather(*(p.act('vote',v,approve=False) for p in group))
             await await_phase(host,'ended')

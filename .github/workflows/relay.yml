@@ -1,0 +1,50 @@
+name: TURN relay audio acceptance
+on:
+  push:
+    branches: [main, feature/round-table-v4]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test-only media tools
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          python -m pip install 'playwright>=1.50,<2'
+          python -m playwright install --with-deps chromium
+          sudo apt-get -qq install -y coturn pulseaudio pulseaudio-utils >/dev/null
+      - name: Relay both directions and verify decoded audio
+        env:
+          AVALON_DB: ':memory:'
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/relay-pulse"
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=avalon_ci
+          pactl set-default-sink avalon_ci
+          runner_ip=$(hostname -I | awk '{print $1}')
+          export TURN_URLS="turn:$runner_ip:3490?transport=udp"
+          export TURN_SHARED_SECRET=$(openssl rand -hex 24)
+          turnserver -n --no-cli --no-tls --no-dtls --no-multicast-peers --listening-port=3490 \
+            --listening-ip="$runner_ip" --relay-ip="$runner_ip" --min-port=52000 --max-port=52100 \
+            --realm=avalon-ci --use-auth-secret --static-auth-secret="$TURN_SHARED_SECRET" \
+            --log-file=stdout > "$RUNNER_TEMP/relay.log" 2>&1 &
+          relay_pid=$!
+          node server/local.mjs --port 8787 > "$RUNNER_TEMP/game.log" 2>&1 &
+          game_pid=$!
+          trap 'kill "$relay_pid" "$game_pid" 2>/dev/null || true' EXIT
+          curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8787/ -o /dev/null
+          xvfb-run -a python test/browser/turn_relay.py http://127.0.0.1:8787/

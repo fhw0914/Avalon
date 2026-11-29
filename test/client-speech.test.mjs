@@ -104,9 +104,10 @@ test('room audio opt-in, real completion acknowledgement, pause, replay, skip an
   assert.equal(e.actions.filter(x=>x.key==='playbackAck').length,0);
   e.speech.resume();e.spoken[0].onend();await Promise.resolve();
   assert.deepEqual(e.actions.at(-1),{key:'playbackAck',messageId:'playing',phaseId:'proposal'});
-  e.state.view.playback=null;e.state.view.voice.epoch='another-public-turn';e.speech.update();
+  e.state.view.playback=null;e.speech.update();
   e.speech.replay();await Promise.resolve();assert.equal(e.speech.status.kind,'replay');assert.equal(e.spoken.length,2);
-  e.speech.skip();e.speech.setMuted('bot',true);
+  e.speech.skip();e.state.view.voice.epoch='another-public-turn';e.speech.update();
+  assert.equal(e.speech.status.canReplay,false);e.speech.setMuted('bot',true);
   e.state.view.chat.push(e.line('muted'));e.state.view.playback={messageId:'muted',needsAck:true};
   e.speech.update();await Promise.resolve();
   assert.equal(e.spoken.length,2);assert.equal(e.actions.at(-1).messageId,'muted');

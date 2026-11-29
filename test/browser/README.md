@@ -28,3 +28,13 @@ The `mobile-webkit` job uses Playwright WebKit and its iPhone 13 touch profile. 
 python -m playwright install --with-deps webkit
 python test/browser/mobile_webkit.py http://localhost:8787/
 ```
+
+## V4 圆桌与实时语音 / V4 board and voice
+
+`table.py --suite five` 运行五个独立会话，其中一个通过 HTTP 回退，全程操作组队、顺序发言、秘密投票、任务及刺杀。桌面截图使用 1366×768、1440×900、1920×1080 三个视口，手机使用 393×852。`--suite geometry` 涵盖 5–10 人、自由入座、AI 换座、真人换座同意及拒绝、全员同意的排座，以及不同身份可见的信息。在证据分支上只保存合成测试玩家的 PNG，主分支与玩家对局均独立。
+
+The board and voice workflows run on the V4 feature branch. The five-seat game includes a browser with WebSocket disabled to exercise HTTP fallback. The geometry suite checks 5–10 seats, owner-only role labels, legal role knowledge, consensual seating and locked in-game seats. Approved screenshots from the feature runs are stored under `screenshots/v4-*.png` on `qa/round-table-v4-evidence`.
+
+The audio workflow measures decoded waveforms and sender frequencies through real peer connections. Its ten-client job supplies per-process native mono WAV microphones. The cross-engine jobs supply distinct generated mono input streams to Chromium and Firefox or WebKit and require bidirectional media in two simultaneous rooms. The separate TURN job verifies relay-only ICE. An emulated touch viewport and the Linux WebKit port cover browser behavior. Physical iOS/Android devices, a physical microphone and speaker, audio route switching and a mobile carrier connection require hardware verification.
+
+语音测试读取远端真实解码后的波形、RTP 包计数及不同发送者的频率。跨浏览器用例在两间同时发声的房间核对实际收发与隔离，另有仅限 TURN 中继的测试。手机触控视口、Linux WebKit 和虚拟音频输入不能代替实体 iPhone、Android、蓝牙音频路由或蜂窝网络实测。

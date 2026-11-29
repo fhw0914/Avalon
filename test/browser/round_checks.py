@@ -149,14 +149,19 @@ async def check_records(page,mobile,state,directory):
             assert 'cards' not in result and 'submittedBy' not in result
     await screenshot(page,directory,'v3-history-detail',panel)
     scrolling=panel.locator('[data-records-scroll]')
-    assert await scrolling.evaluate("""el=>{
+    scroll=await scrolling.evaluate("""el=>{
       const top=window.scrollY;
       const overflow=getComputedStyle(el).overflowY;
-      const max=el.scrollHeight-el.clientHeight;
-      el.scrollTop=max;const bottom=el.scrollTop;
-      el.scrollTop=0;
-      return ['auto','scroll'].includes(overflow) && max>0 && bottom>0 && window.scrollY===top;
-    }"""),'History must scroll separately from the table'
+      el.scrollTo({top:el.scrollHeight,behavior:'instant'});
+      const bottom=el.scrollTop;
+      el.scrollTo({top:0,behavior:'instant'});
+      const rect=e=>{const r=e?.getBoundingClientRect();return r?[Math.round(r.top),Math.round(r.bottom)]:null};
+      return {overflow,top,after:window.scrollY,bottom,content:el.scrollHeight,visible:el.clientHeight,
+        open:el.querySelectorAll('details[open]').length,viewport:innerHeight,
+        body:rect(el),rail:rect(el.closest('[data-records-panel]')),aside:rect(el.closest('aside')),table:rect(document.querySelector('.rt-table-panel'))};
+    }""")
+    assert scroll['overflow'] in ('scroll','auto') and scroll['bottom']>0 and scroll['after']==scroll['top'],scroll
+    assert scroll['rail'][1]<=scroll['viewport']+2,scroll
     expanded=await panel.locator('[data-attempt-index][open]').evaluate_all('els=>els.map(e=>e.dataset.attemptIndex)')
     for index in expanded:
         await panel.locator(f'[data-attempt-index="{index}"] summary').click()

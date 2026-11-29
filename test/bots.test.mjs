@@ -90,9 +90,9 @@ test('pre-upgrade persisted rooms expose new defaults and accept extended settin
   const v=viewRoom(r,'host',base);
   assert.equal(v.settings.takeover,false);
   assert.equal(v.settings.botCount,0);
-  assert.equal(v.settings.voiceMode,'free');
+  assert.equal(v.settings.voiceMode,'sequential');
   act(r,'host','settings',{settings:{voiceMode:'sequential',botCount:0}});
-  assert.equal(r.settings.voiceTurnSeconds,45);
+  assert.equal(r.settings.voiceTurnSeconds,0);
   assert.equal(r.settings.voiceMode,'sequential');
   assert.equal(advanceBots(r,base+100_000),false);
 });
@@ -170,7 +170,11 @@ test('evil AI speeches remain in their authorized channel; good views and persis
     const team=r.players.slice(0,viewRoom(r,'host',base).questSizes[q-1]);
     const proposal={quest:q,team:team.map(p=>p.id)};
     act(r,leader.id,'initialTeam',proposal,base,leader.isBot?'bot':'human');
-    act(r,leader.id,'finishDiscussion',{},base,leader.isBot?'bot':'human');
+    while (r.phase==='discussion') {
+      const speaker = r.players.find(p=>p.id===viewRoom(r,leader.id,base).discussion.speakerId);
+      const epoch = viewRoom(r,speaker.id,base).voice.epoch;
+      act(r,speaker.id,'endVoiceTurn',{epoch},base,speaker.isBot?'bot':'human');
+    }
     act(r,leader.id,'finalTeam',proposal,base,leader.isBot?'bot':'human');
     for(const p of r.players) act(r,p.id,'vote',{approve:true},base,p.isBot?'bot':'human');
     advanceClock(r,r.revealState.endsAt);
@@ -239,8 +243,8 @@ test('concurrent polling commits bot and human confirmations once each; bot cred
 
 test('resumed V1 sequential discussion retains its original speech clock until the next match',()=>{
   const r=makeRoom(2,5,{voiceMode:'sequential',voiceTurnSeconds:45,botSpeech:'tts'});
-  delete r.flowVersion;
   act(r,'host','start');
+  delete r.flowVersion; // Resume a V1 match already in identity confirmation.
   for(const p of r.players) act(r,p.id,'confirm',{},base,p.isBot?'bot':'human');
   let now=base+1000;
   const view=()=>viewRoom(r,'host',now);
@@ -276,8 +280,8 @@ test('resumed V1 sequential discussion retains its original speech clock until t
   now=timeForLastHuman+70_000;
   const expired=view();
   assert.equal(expired.voice.speakerId,null);
-  assert.equal(expired.voice.channel,'public');
-  assert.equal(expired.voice.canSend,true);
+  assert.equal(expired.voice.channel,'off');
+  assert.equal(expired.voice.canSend,false);
   for(let i=0;i<30 && r.phase==='propose';i++) {
     now+=500;
     if(leader.isBot) advanceBots(r,now);

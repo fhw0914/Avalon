@@ -45,10 +45,11 @@
     const track=out.stream.getAudioTracks()[0],stop=track.stop.bind(track);
     track.stop=()=>{stop();try{oscillator.stop();}catch{}oscillator.disconnect();level.disconnect();};
     trace.push(['generated-mono',track.readyState,out.channelCount]);
-    captureMode='generated-mono-fallback';
+    captureMode=mode==='cross-engine'?'generated-mono-input':'generated-mono-fallback';
     return out.stream;
   }
   navigator.mediaDevices.getUserMedia=async constraints=>{
+    if(mode==='cross-engine')return generatedMono();
     try{
       const stream=await gum(constraints);
       const track=stream.getAudioTracks()[0], cfg=track?.getSettings();
@@ -111,7 +112,7 @@
     return {connected,receivers,packets,rtpReportedEnergy:energy,
       decodedAudible:rms.filter(level=>level>.0003).length,minDecodedRms:rms.length?Math.min(...rms):0,
       sendEnabled,senders,captureMode,
-      permission:(await navigator.permissions.query({name:'microphone'})).state,
+      permission:await navigator.permissions?.query({name:'microphone'}).then(p=>p.state).catch(()=>null),
       mic:mic?.getAttribute('aria-pressed'),canSend:panel?.dataset.canSend,
       directions:active.slice(0,2).flatMap(pc=>pc.getTransceivers().map(t=>[t.direction,t.currentDirection,t.sender.track?.readyState])),
       panelText: panel?.innerText?.slice(0,220), capture:trace.slice(-5)};

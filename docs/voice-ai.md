@@ -17,19 +17,28 @@ Bot seats are labeled and ready automatically. The host can use one difficulty a
 
 The solo worker uses the same game transitions, per-seat views and bot strategy as online play. Its save is local to the current browser profile and website origin. The local device owner can inspect their solo save with developer tools. In multiplayer, the authoritative state stays server-side and only a player's filtered view reaches their device. The game downloads the English and Mandarin speech-engine assets from the game site when needed. The subtitle stays on the listener’s device. Browser-provided dictation can require a separate network connection to the recognition provider after the player consents.
 
-## 语音在哪些阶段开放 / When players can talk
+## 语音与文字权限 / Voice and text permissions
 
-| 阶段 / Phase | 权限 / Channel |
+| 阶段 / Phase | 发言及收听 / Who can speak and listen |
 | --- | --- |
-| 大厅、终局 / Lobby, end | 全桌自由发言 / Open table |
-| 身份确认、任务出牌、仙女查验 / Reveal, Quest cards, Lady | 暂停 / Paused |
-| 组队、任务结算后回到组队 / Proposals, discussion after a Quest | 自由或按座位顺序，5–300 秒/人，一轮后自由讨论 / Open or timed turns, then open discussion |
-| 组队投票 / Team vote | 默认暂停，可在开局前开启 / Off by default, configurable before play |
-| 刺杀 / Assassination | 仅坏人可加入 / Evil seats only |
+| 等待大厅、终局复盘 / Lobby, postgame review | 全体真人可自由开麦、收听或打字。Everyone may talk or type. Voice requires joining the room audio. |
+| 初始组队 / Initial team | 队长选人、解释队伍。Only the Leader can speak or post. The other seats listen. |
+| 顺序发言 / Clockwise discussion | 从队长下一席开始，仅当前座位可发言或发文字。One speaker at a time, clockwise from the Leader’s neighbor. The others retain receive access. |
+| 队长总结与最终组队 / Summary and final team | 队长最后总结并确认队伍。The Leader may change the team before locking it for the vote. |
+| 秘密认人、投票、任务出牌、两次揭晓、仙女查验 / Identity, vote, Quest cards, vote and Quest reveals, Lady | 暂停发送和接收实时音频，暂停新发言。Both media directions and new discussion messages close. Past public records stay readable. |
+| 刺杀 / Assassination | 包括奥伯伦在内的坏人可私下交谈，由刺客提交目标。Only Evil can join the private channel. Good receives none of its membership, activity, messages or bot speech. |
 
-每人主动加入语音，可只听、选择输入设备、测试自己的麦克风、调节其他玩家音量。发言光环根据本机接收或采集的音频电平生成。每位听者在“AI 发言”中点击“开启 AI 声音”，即可自动收听之后的发言，也可先点“试听”。朗读优先选用设备自带、明确标为本地的对应语言声音；缺少这种声音时，游戏会下载本站提供的离线引擎，在本机合成普通话或英语。听者可以逐席调整音量和静音，也可以暂停、跳过或重听。轮到 AI 的正式发言会等待已开启朗读的在线听者播放完毕或主动跳过；断线和超时会释放等待。互动语音仅识别自愿参与者自己的输入，先生成可编辑草稿，确认发送后才进入公开讨论。文稿作为聊天消息保存在房间中，其他人机只能分析自己可见的消息。游戏不保存语音录音。
+正式发言默认不限时。允许计时时，每席可设 5–300 秒。当前真人点“结束我的发言”可提前交棒。掉线且未被 AI 接管的发言者有 60 秒重连宽限。若一位在线真人长期没有交棒，房主可在该轮开始五分钟后跳过。组队否决后的下一次提名会按新队长重新排顺序。关闭房间真人语音后，合法轮次仍可打字，AI 使用同一发言顺序。
 
-Players opt into room audio. Listen without a microphone, select and test an input, and adjust individual voices. Activity indicators measure the local audio signal. Select **Enable AI voices** once to hear subsequent lines automatically. **Test audio** plays a short sample. The game uses an explicitly local voice in the selected language, or synthesizes English or Mandarin on-device with its bundled engine. Individual volume, mute, pause, skip and replay are available in the AI voices panel. The speaking turn waits for enrolled listeners to finish or skip, subject to disconnect and timeout recovery. Interactive dictation requires individual consent and browser support. Review and send the draft to share it. Dictation may pass audio to the browser vendor. The application stores submitted chat but does not record microphone or peer audio. [Browser speech recognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)
+Turns are untimed unless the host sets a limit. The active speaker can finish early. After a disconnected speaker’s 60-second grace expires, play can pass to the next seat. For an unresponsive online speaker, the host may skip after five minutes. A pending bot line waits for enrolled listeners to finish or skip, with bounded recovery for disconnections or a stalled device. A newly rejected team starts a fresh speaking order at the next proposal.
+
+在底部语音栏加入后可以只听。开启麦克风须本人授权。设置中可选输入设备、测试麦克风与扬声器、调节队友音量，或开启“轮到我时自动恢复开麦”。只有已授权、此前打开过且仍有意开麦的玩家才会自动恢复，主动静音会保留。轮次高亮表示发言权，声音光效来自本机采集或获准收听的音频电平。
+
+Use the bottom toolbar to join, listen, mute the microphone or speakers, and open settings. Automatic microphone return is opt-in and requires a previous grant and an unmuted intention. The board’s speaker highlight identifies the seat with permission. Its separate sound pulse measures actual audio. If the network or device cannot carry audio, type on your turn. The private role badge next to your nickname opens permitted role information and inspections.
+
+每位听者在本机点“开启 AI 声音”，可试听、暂停、跳过、重听或按席调整音量。游戏优先选用设备上的本地语音，在缺少相应语言时使用随站点提供的引擎合成。字幕和朗读使用同一条发言。真人通话默认不录音、不存储、不转写。自愿使用“互动语音”口述时，只识别本人的麦克风，浏览器供应商可能需要联网。玩家先核对草稿，再在自己获准公开发言的时段发送。
+
+Enable AI voices on each listening device. English or Mandarin lines use matching local voices or the bundled synthesis engine. Listeners can test output, adjust volume, pause, skip or replay. Optional dictation requires explicit consent and a supported browser. Only a reviewed draft that the player sends becomes chat. Ordinary live voice has no recording, storage or transcription. [Browser speech recognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)
 
 ## 难度与推理 / How difficulty works
 
@@ -47,19 +56,25 @@ Under the V3 house rule, eligible Evil bots receive the exact character of each 
 
 ## 网络、隐私及部署 / Transport, privacy and deployment
 
-The browser exchanges WebRTC audio directly with eligible peers. The HTTPS Worker authenticates signaling using the same seat token and D1 room state as the game. Voice registrations, signaling messages and channel epochs are scoped to the room, seat, browser registration and game phase. Re-entry to a private discussion requires a new authorized connection. In a mesh, the endpoints necessarily know their own peer connection details. Access control cannot prevent an authorized participant from independently repeating what they heard.
+联机客户端优先使用同房间的已认证 WebSocket。服务器发送版本变化提示，各座位读取自己的状态与发言权限。语音信令也通过同一连接交换，只能投递给当前获准的收件者。WebSocket 失败时，客户端使用原有 HTTPS 接口读取同一份状态和信令，并在后台重连。开局、换座、投票、交牌等游戏操作仍由带请求 ID 的 HTTP 写入提交。
 
-十人自由讨论最多有 45 对连接，每人最多发给 9 位同桌。顺序发言时只需连接当前发言人与听众。点对点方案免去媒体服务器；手机、上行带宽以及严格 NAT 会影响效果。SFU 可让发言者只上传一份音频，再由服务端转发，但需要持续运营媒体服务。TURN 解决直连受限的问题，仍需承载中继流量。
+WebSocket is the primary online transport for state reads and addressed signaling. Authentication uses the seat token in the first frame. A revision hint prompts each listener to request its individual projection. Periodic reads also drive deadlines and cover peers on different Worker instances. The existing HTTPS endpoints remain available during reconnection. Neither transport carries microphone audio.
 
-The public deployment uses Cloudflare's free STUN endpoint for address discovery. A TURN relay or SFU has not been provisioned for this release. Restricted school, corporate, cellular or symmetric NAT networks may block some peer pairs. Worker calls, D1 operations and end-user bandwidth still count against the relevant hosting and network plans. See [hosting quotas](operations.md) and [Cloudflare's STUN/TURN FAQ](https://developers.cloudflare.com/realtime/turn/faq/).
+每次阶段或发言人变化都会更新语音授权标识。服务端复核房间、座位、频道、发送与接收权限，按收件人筛选连接对象及 SDP/ICE。顺序发言时仅开放发言者到听众的音频方向。正常客户端会拆除旧连接，在接收端静音且移除旧音轨。好人看不到刺杀频道的名单、活动或 AI 发言，授权坏人仍可讨论。跨房间成员不能获得这些信令。
+
+The service checks the room revision and current epoch before returning peer identities or signals. During formal discussion it enforces one-way SDP, and the official client independently checks each remote sender before playing a track. On a phase change the official client closes obsolete connections. Two modified clients that collude can keep an earlier direct connection or communicate outside the app. An authorized listener can also repeat or record what they heard on another device.
+
+| 路径 / Path | 运维边界 / Operating characteristics |
+| --- | --- |
+| 直接 ICE + STUN / Direct ICE with STUN | 当前公共部署使用 Cloudflare STUN 帮助发现可达地址，音频点对点传输。Opposing NATs, firewalls or restricted cellular networks can still prevent a route. |
+| 现有 TURN 中继 / Existing TURN relay | 后端可为已有中继签发短期凭证。A reachable relay can carry encrypted WebRTC packets when direct ICE fails. Peers still control their media. Relay bandwidth is an operator expense. |
+| 服务端转发 / SFU | 媒体服务器可按阶段和频道授权转发，并让发言者只上传一份音频。An SFU could revoke media centrally, but adds hosting, egress, monitoring and availability requirements. No paid relay or SFU was provisioned. |
 
 ### 十人房的负载 / Ten-seat load
 
-十人全部加入后，每台设备最多维持九条连接。测试在十个经过认证的座位间投递了 90 个有方向的消息；公开 STUN 只帮助发现连接地址，音频带宽取决于实际连接和设备。服务器按批收发信令，最多每批 36 条、请求体 120 KiB。在数据库适配器测试中，满批投递同时遇到房间更新时，一个请求执行 9 条 SQL，单条最多使用 18 个绑定参数。稳定连接的普通查询执行 4 条 SQL 且不写入。Cloudflare D1 免费版的对应上限是每次 Worker 调用 50 条查询、每条查询 100 个绑定参数。[D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
+大厅或复盘中，10 名真人全员入语音时最多有 45 对点对点连接，每人最多连接 9 位同桌。独占发言期间最多有 9 对发言者与听众之间的连接。应用按批交换信令，单批最多 36 条，消息体最大 120 KiB。语音租约为 20 秒，失效的接收端会从名册移除，单条信令 90 秒后失效。活跃房间以有界批次清理过期记录。音频从不进入注册或信令表。
 
-After a bounded negotiation burst, voice clients refresh their 20-second admission lease every eight seconds. Ten settled clients therefore issue about 4,500 voice requests per hour, excluding ordinary game polling, new peers, phase changes and retries. AI read-aloud uses a single completion acknowledgment when needed. No speech progress request is sent per word or second. Solo practice makes no game or voice signaling requests. This is an estimate from the polling interval. The Workers Free plan includes 100,000 requests per account per day; the D1 Free plan includes 5 million row reads and 100,000 row writes per day. Ten players fit the per-request database limits, but repeated long sessions can exhaust daily quotas. Use the provider dashboard for actual requests, row operations, compute time and storage. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)
-
-未续约的成员在 20 秒后从接收者名单消失。信令有效期为 90 秒。活跃房间以有索引的小批清理过期记录；完全停止访问时，过期数据可能留在磁盘，后续清理前也无法通过接口读取。Browser-to-browser media never enters either signaling table. Provider-managed database backups may retain previous table contents under the operator's retention policy.
+After negotiation, clients renew their voice admission about every eight seconds. Ten connected seats produce roughly 4,500 logical voice syncs per hour, plus negotiation, phase changes, retries and ordinary state reads. With WebSocket these are application messages. D1 access and fallback HTTP requests have separate quota effects. Measure actual room traffic in the hosting dashboard. Acknowledging bot narration requires completion or skip, with no per-word progress messages. Solo practice uses local state and generates no room or voice signaling requests. [Operating costs](operations.md) · [D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
 
 ### 配置自己的中继 / Optional self-hosted TURN
 

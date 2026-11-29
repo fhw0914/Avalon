@@ -5,7 +5,8 @@ import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
-import { handleApi } from './api.mjs';
+import { WebSocketServer } from 'ws';
+import { handleApi, connectRoomChannel } from './api.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mime = {
@@ -116,6 +117,18 @@ export function createLocalServer({
       if (!res.headersSent) res.writeHead(400);
       res.end();
     }
+  });
+  const events = new WebSocketServer({noServer:true,maxPayload:128*1024,perMessageDeflate:false});
+  server.on('upgrade',(req,socket,head)=>{
+    const url=new URL(req.url,'http://'+req.headers.host);
+    const match=/^\/api\/rooms\/(\d{6})\/events$/.exec(url.pathname);
+    if (!match) {socket.destroy();return;}
+    events.handleUpgrade(req,socket,head,channel=>{
+      try {
+        const request=new Request(url,{headers:req.headers.origin?{Origin:req.headers.origin}:{}});
+        connectRoomChannel(channel,request,{...voiceEnv,DB:db,ALLOWED_ORIGINS:allowedOrigins},match[1]);
+      } catch { channel.close(1008,'Room session closed'); }
+    });
   });
   server.requestTimeout = 15_000;
   server.on('close', () => db.close());
