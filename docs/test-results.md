@@ -6,6 +6,8 @@
 
 两次独立运行的 1,152 局策略模拟得到相同的逐局非耗时指标。所有对局正常结束，共记录 38,820 条公开 AI 发言，非法操作为零。[逐局结果 / Simulation data](simulation/README.md)
 
+圆桌和大厅共用两张背景图。一次冷启动浏览器测量中，1440 像素桌面下载 217,310 字节的场景图，393 像素手机视口下载 59,848 字节，各两次请求。手机使用 Chromium 的四倍 CPU 降速模拟。观测覆盖页面绘制、实际图像响应、可交互控件和降低动态效果设置，未使用实体低端手机。[测量方法 / Measurement](../test/browser/round_checks.py)
+
 浏览器验收使用分别登录的真人测试席位与本机练习席位。每张截图都来自一个合成玩家的实际界面。桌面、手机、组队明细、任务历史、舞台光效与私密互认的验收截图按版本保留。[V3 截图 / V3 screenshots](https://github.com/fhw0914/Avalon/tree/qa/round-table-v3-evidence/screenshots) · [浏览器验收 / Browser acceptance](../test/browser/table.py)
 
 ## V2.1 圆桌、私密线索与语音 / Table, private clues and speech

@@ -1,5 +1,6 @@
 """Public board, authenticated identity and records assertions shared by real-browser suites."""
 import asyncio
+import base64
 import re
 import time
 
@@ -106,6 +107,12 @@ async def screenshot(page,directory,name,locator=None):
 
 async def check_records(page,mobile,state,directory):
     panel=await records_tab(page,'overview')
+    table=page.locator('.rt-table-panel')
+    await table.scroll_into_view_if_needed()
+    rect=await table.bounding_box();rail=await panel.bounding_box()
+    ratio=rail['width']/(rail['width']+rect['width'])
+    assert rect['x']+rect['width']<=rail['x']+2 and .27<=ratio<=.39, 'Desktop table and sidebar must be side by side at default width'
+    assert max(rect['y'],rail['y'])<min(rect['y']+rect['height'],rail['y']+rail['height'],page.viewport_size['height'])
     await expect(panel.locator('[data-overview-index]')).to_have_count(len(state['history']))
     await screenshot(page,directory,'v3-history-overview',panel)
     await panel.locator('[data-overview-index="0"] [data-ledger-link]').click()
@@ -183,7 +190,10 @@ async def scene_performance(original,phone):
         url=event['response']['url']
         name=url.rsplit('/',1)[-1]
         if re.fullmatch(r'(hall|table)(-small)?\.webp',name):
-            responses[event['requestId']]={'name':name,'status':event['response']['status']}
+            headers={k.lower():v for k,v in event['response']['headers'].items()}
+            length=headers.get('content-length','')
+            responses[event['requestId']]={'name':name,'status':event['response']['status'],
+                'bytes':int(length) if str(length).isdigit() else 0}
     def finished(event):
         if event['requestId'] in responses:responses[event['requestId']]['wire']=event['encodedDataLength']
     cdp.on('Network.responseReceived',response)
@@ -208,10 +218,15 @@ async def scene_performance(original,phone):
             readyMs:Math.round(performance.now()),
             reduced:matchMedia('(prefers-reduced-motion:reduce)').matches};
         }""")
+        for request_id,item in responses.items():
+            if not item['bytes'] and 'wire' in item:
+                body=await cdp.send('Network.getResponseBody',{'requestId':request_id})
+                item['bytes']=len(base64.b64decode(body['body'])) if body['base64Encoded'] else len(body['body'].encode())
         data['network']=list(responses.values())
         expected={s+('-small' if phone else '')+'.webp' for s in ['hall','table']}
-        assert {e['name'] for e in data['images']}==expected, data
-        assert len(data['images'])==2 and all(e['bytes']>0 for e in data['images']) and not data['hero'], data
+        assert {e['name'] for e in data['network']}==expected, data
+        assert len(data['network'])==2 and all(e['status']==200 and e['bytes']>0 and e.get('wire',0)>0 for e in data['network']),data
+        assert not data['hero'],data
         if phone:
             assert data['reduced']
             assert await page.locator('.rt-shell').evaluate("e=>getComputedStyle(e,'::before').animationName==='none'")

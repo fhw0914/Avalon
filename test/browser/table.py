@@ -68,6 +68,7 @@ async def capture(page, directory, name):
 
 async def run(url, screenshots, executable=None):
     expect.set_options(timeout=30_000)
+    performance_errors=[]
     async with async_playwright() as framework:
         browser = await framework.chromium.launch(executable_path=executable)
         try:
@@ -118,8 +119,12 @@ async def run(url, screenshots, executable=None):
             await expect(pages[0].locator('.rt-seat.occupied')).to_have_count(5)
             numbers = await pages[0].locator('.rt-seat-number').all_text_contents()
             assert numbers == ['1','2','3','4','5']
-            await scene_performance(pages[0],False)
-            await scene_performance(pages[1],True)
+            for i in (0,1):
+                try:
+                    await scene_performance(pages[i],i==1)
+                except Exception as failure:
+                    performance_errors.append(failure)
+                    print(f'Independent scene measurement failed: {type(failure).__name__}: {failure}',flush=True)
             await board_geometry(pages[0],5)
             await board_geometry(pages[1],5)
             await screenshot(pages[0],screenshots,'v3-hall-desktop')
@@ -301,6 +306,19 @@ async def run(url, screenshots, executable=None):
             print('PASS: V3 independently scrolling desktop rail, mobile records drawer, correct public ballots and anonymous quest records, hall lighting; five browser profiles; desktop/mobile; invite/code; language; reload; private recognition; clockwise speech with seat changes; rejection/reproposal; five vote reveals; four anonymous Quest reveals (three successes and one sabotage); assassination; rematch.')
         finally:
             await browser.close()
+    if performance_errors:raise ExceptionGroup('Scene measurement',performance_errors)
+
+
+async def complete_suite(url,screenshots,executable):
+    from geometry_roles import run as full_table
+    failures=[]
+    for suite in (run,full_table):
+        try:
+            await suite(url,screenshots,executable)
+        except Exception as failure:
+            failures.append(failure)
+            print(f'Independent suite failed: {suite.__module__}.{suite.__name__}: {type(failure).__name__}: {failure}',flush=True)
+    if failures:raise ExceptionGroup('Browser acceptance',failures)
 
 
 if __name__ == '__main__':
@@ -309,6 +327,4 @@ if __name__ == '__main__':
     parser.add_argument('--screenshots', type=Path)
     parser.add_argument('--chromium', help='Optional path to an installed Chromium executable.')
     args = parser.parse_args()
-    asyncio.run(run(args.url, args.screenshots, args.chromium))
-    from geometry_roles import run as full_table
-    asyncio.run(full_table(args.url,args.screenshots,args.chromium))
+    asyncio.run(complete_suite(args.url,args.screenshots,args.chromium))

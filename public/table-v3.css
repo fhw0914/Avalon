@@ -101,7 +101,14 @@
     --inner-x:calc(var(--outer-x) - .52 * (var(--name-width) + var(--plaque-size)) - 6px);
     --inner-y:calc(var(--outer-y) - .99 * (var(--name-height) + var(--plaque-size)) - 8px);
   }
-  .rt-round-board .rt-name-target {padding:0 3px;gap:2px;font-size:.8rem}
+  .rt-round-board .rt-name-target {padding:0 3px;gap:2px;font-size:.8rem;line-height:1.02}
+  .rt-round-board .rt-seat-name {
+    display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+    white-space:normal;overflow-wrap:anywhere;text-overflow:clip;text-align:center;
+  }
+  .rt-round-board .rt-seat.own {
+    border-bottom-width:1px;border-bottom-style:solid;outline:1px solid #b4a58a;outline-offset:1px;
+  }
   .rt-round-board .rt-bot-badge {font-size:.5rem}
   .rt-round-board .rt-seat-intel {top:-9px;width:18px;height:18px}
   .rt-round-board .rt-plaque-crown {width:16px;height:15px;top:-8px}
