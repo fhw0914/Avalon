@@ -592,7 +592,7 @@ async function handle(s,k){
  case 'ready':return act(s,'ready',{ready:!me.ready});
  case 'start':return act(s,'start');
  case 'settings':s.form={...botDefaults,...structuredClone(v.settings)};s.settingsTab='ruleSettings';s.modal='settings';break;
- case 'fillBots':return act(s,'settings',{settings:{botCount:v.settings.capacity-v.players.filter(p=>!p.isBot).length}});
+ case 'fillBots':return act(s,'fillBots');
  case 'applyAllAI':return act(s,'botProfile',{target:'*',difficulty:s.form.botDifficulty,personality:s.form.botPersonality},()=>s.ctx.toast(t('saved')));
  case 'saveBot':return act(s,'botProfile',{target:s.profileId,...s.profile},()=>{s.modal=null;s.ctx.toast(t('saved'))});
  case 'dictate':if(!allowDictation(s))return;s.dictReview=null;s.modal='dictation';break;

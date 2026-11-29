@@ -173,7 +173,7 @@ async def mixed(browser,url,n,h):
     players=await room(browser,url,n,h,botSpeed='fast',botDifficulty='normal',voiceEnabled=False,takeover=False,botSpeech='text',revealSeconds=2,voiceTurnSeconds=10)
     host=players[0]
     # Exercise actual host UI to fill the remaining seats and start with all humans ready.
-    await perform(host.page,'fillBots','settings')
+    await perform(host.page,'fillBots')
     v=await host.state()
     human_ids={p.pid for p in players}
     assert len(v['players'])==n
