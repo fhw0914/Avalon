@@ -28,9 +28,23 @@
 | 刺杀 / Assassination | 刺客指认一名好人，猜中梅林则坏人胜。One guess, then the final reveal. |
 | 终局 / End | 公开身份、组队票与任务汇总。A participant can return the table to the lobby for a new deal. |
 
-开局私密确认后，圆桌上方默认保留本人专属的认人提示。它按座位号和昵称列出坏人队友、梅林可见的坏人或派西维尔的候选人。候选人按公开座位顺序排列，并使用相同样式。奥伯伦及忠臣也会看见各自的认人说明。选择“暂时隐藏”会一并隐藏该设备上的提示和圆桌私密标记。“我的身份与已知信息”可重新打开身份牌。
+## 开局线索与公开记录 / Opening clues and the public record
 
-After confirmation, a private banner above the table shows exactly the seat numbers and names in the caller’s authorized opening knowledge. The client never receives other players’ private roles during online play. Players can hide clues and private seat markers together or revisit their own card. The local concealment preference and fixed seats survive refreshes. Vote and quest reveals can be reopened from history. Closing a result panel affects only the viewer.
+| 观察者 / Viewer | 当前座位依法可见的其他玩家信息 / Opening information about other seats |
+| --- | --- |
+| 刺客、莫甘娜、莫德雷德、普通爪牙 / Assassin, Morgana, Mordred, Minion | 每位其他非奥伯伦坏人队友的座位、昵称、具体角色。Exact character for every other non-Oberon Evil ally. |
+| 奥伯伦 / Oberon | 与其他坏人双向隔离。No Evil allies are identified to Oberon, and the other Evil players do not see Oberon in their ally list. |
+| 梅林 / Merlin | 除莫德雷德外坏人的阵营，包括奥伯伦。Learns Evil loyalty only, including Oberon and excluding Mordred. |
+| 派西维尔 / Percival | 梅林与莫甘娜以相同样式按公开座号排列；无莫甘娜时只看到梅林。Two equally marked candidates when Morgana is present, otherwise Merlin alone. |
+| 忠臣 / Loyal Servant | 无额外开局线索。No additional opening information. |
+
+坏人互认具体角色是本项目定制规则。经典线下认人只要求这些队友确认彼此的坏人阵营。服务器从权威角色分配为每个请求人计算 `private.known` 与 `private.knownRoles`。后者只为有权认出具体角色的观察者提供映射，排除本人和奥伯伦。联机过程中同桌房主、其他玩家和 AI 的难度设置均不扩大这个权限。自己的可见名单可在开局、重连和“我的身份与已知信息”中查阅。
+
+The exact allied character map is derived for the authenticated seat on each read. Only non-Oberon Evil receives named allies. Public seat IDs resolve to the same fixed number and nickname for everyone. Those IDs by themselves grant no access. The full public cast is revealed at game end. The local practice worker stores its single-device simulation in IndexedDB. An online multiplayer client receives only the server’s projection for that player.
+
+桌面内圈座号与外圈昵称一一对应。桌面端对局记录固定在圆桌右侧，可独立滚动、调宽及折叠；手机端用固定入口打开底部抽屉。总览行按任务与提案次数关联初选、最终名单、公开组队票及任务结果。在投票揭晓前不显示各人选项。任务牌只公开两种牌的总数。仙女真实查验归查验者本人，传递标记的事件可以公开。
+
+The ledger groups each completed proposal with its Quest and attempt. Public ballot choices appear together after the vote closes. Its Quest summaries use aggregate card counts and the score. The private clue banner, ally details and private seat markers come from the viewer’s projected information. A player can conceal their markers or reopen their card without changing the shared record.
 
 ## 权限和恢复 / Access and recovery
 

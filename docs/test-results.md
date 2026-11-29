@@ -1,5 +1,15 @@
 # 测试记录 / Verification record
 
+## V3.0 圆桌与角色互认 / Round table and recognition
+
+角色互认回归覆盖 5–10 席、八种身份、四档 AI 难度、接管和重连。测试分别检查每个席位实际收到的私密字段，并交换观察者无权区分的角色，核对公开视图、AI 推断和发言。普通坏人能认出其他可见队友的具体角色；奥伯伦双向隔离。记录测试检查公开组队票、匿名任务牌总数和私密的湖中仙女查验结果。[身份测试 / Recognition tests](../test/recognition.test.mjs)
+
+两次独立运行的 1,152 局策略模拟得到相同的逐局非耗时指标。所有对局正常结束，共记录 38,820 条公开 AI 发言，非法操作为零。[逐局结果 / Simulation data](simulation/README.md)
+
+圆桌和大厅共用两张背景图。一次冷启动浏览器测量中，1440 像素桌面下载 217,310 字节的场景图，393 像素手机视口下载 59,848 字节，各两次请求。手机使用 Chromium 的四倍 CPU 降速模拟。观测覆盖页面绘制、实际图像响应、可交互控件和降低动态效果设置，未使用实体低端手机。[测量方法 / Measurement](../test/browser/round_checks.py)
+
+浏览器验收使用分别登录的真人测试席位与本机练习席位。每张截图都来自一个合成玩家的实际界面。桌面、手机、组队明细、任务历史、舞台光效与私密互认的验收截图按版本保留。[V3 截图 / V3 screenshots](https://github.com/fhw0914/Avalon/tree/qa/round-table-v3-evidence/screenshots) · [浏览器验收 / Browser acceptance](../test/browser/table.py)
+
 ## V2.1 圆桌、私密线索与语音 / Table, private clues and speech
 
 五个相互独立的浏览器席位完成了身份确认、否决后重新组队、三次任务、刺杀和再开一局。测试直接比较每席的服务器响应与界面标记，检查队友、梅林线索和派西维尔候选人只出现在获准看到的人面前。手机宽度、刷新、语言切换和暂时隐藏线索也纳入检查。[五人对局实测 / Five-client browser run](https://github.com/fhw0914/Avalon/actions/runs/46256793884)

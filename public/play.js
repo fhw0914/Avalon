@@ -1,5 +1,7 @@
 import {icon,esc,count,btn,tag,option,playerName,avatar,person} from './room-format.js';
-import {numberedTable, privateClues, secretKnowledge, discussionPanel, roundResult, resultRecord, teamPhase, questAttempt} from './round-panels.js';
+import {numberedTable, privateClues, secretKnowledge, discussionPanel, roundResult, resultRecord, teamPhase, questAttempt, seatReadback} from './round-panels.js';
+import {renderRecordPanel, recordLauncher, collapsedRail, clampWidth} from './match-records.js';
+import {recordsText} from './records-i18n.js';
 import {roomText} from './play-i18n.js';
 import {translate} from './strings.js';
 import {mountSpeechControls} from './speech-controls.js';
@@ -48,7 +50,7 @@ function stageTimer(s){
 }
 function questTrack(s){
  const {v,t}=s, success=count(v.results,r=>r.success);
- return '<section class="rt-track rt-panel">'+panelTitle(t('quests'),'flag')+'<span class="rt-score">'+esc(t('score',{g:success,e:v.results.length-success}))+'</span><div class="rt-quests">'+v.questSizes.map((n,idx)=>{
+ return '<section class="rt-track rt-panel">'+panelTitle(t('quests'),'flag')+'<span class="rr-phase" data-current-phase>'+esc(t(v.phase))+'</span><span class="rt-score">'+esc(t('score',{g:success,e:v.results.length-success}))+'</span><div class="rt-quests">'+v.questSizes.map((n,idx)=>{
    const q=idx+1,result=v.results.find(r=>r.quest===q), current=!result&&v.quest===q&&!['ended','assassinate','lobby','reveal'].includes(v.phase), state=result?(result.success?'success':'fail'):'pending';
    const tip=t('quest',{n:q})+' · '+t('needN',{n})+' · '+t(state)+(q===4&&v.settings.capacity>=7?' · '+t('twoFail'):'');
    return '<div class="rt-q '+(result?state:current?'current':'')+'" aria-label="'+esc(tip)+'" title="'+esc(tip)+'"><span class="rt-q-id">'+(result?icon(result.success?'check':'cross',15):roman[idx])+'</span><span class="rt-q-name">'+esc(t('quest',{n:q}))+'</span><span class="rt-q-meta">'+(result?esc(t(state)):icon('users',13)+' '+n)+(q===4&&v.settings.capacity>=7?' <abbr title="'+esc(t('twoFail'))+'">✦</abbr>':'')+'</span></div>';
@@ -134,10 +136,9 @@ function eventText(s,m){
  const who=d.seat&&d.name?t('seatAndName',{n:d.seat,name:d.name}):personId?playerName(s,personId):d.name||'—';
  return t(m.event==='rematch'?'tableReset':m.event,{name:who,q:d.quest,f:d.failCount,target:playerName(s,d.target),winner:t(d.winner==='good'?'goodWin':'evilWin')});
 }
-function journals(s){
+function chatRecords(s){
  const {v,t}=s;
  let content='';
- if(s.tab==='chat'){
    content='<div class="rt-chat-list" data-room-scroll="chat" role="log" aria-label="'+esc(t('chat'))+'">'+(v.chat.length?v.chat.map(m=>{
      if(m.event)return '<div class="rt-sys-line">'+icon('flag',13)+'<span>'+esc(eventText(s,m))+'</span></div>';
      const author=v.players.find(p=>p.id===m.playerId);
@@ -153,21 +154,11 @@ function journals(s){
    if(v.settings.botSpeech==='interactive' && allowDictation(s)){
      content+='<div class="rt-speech-bar">'+(s.speech.supportsDictation?btn('dictate',t('dictate'),'chat'):'<small>'+esc(t('dictUnavailable'))+'</small>')+'</div>';
    }
- }else if(s.tab==='history'){
-   content='<div class="rt-journal-scroll" data-room-scroll="journal">'+(v.history.length?[...v.history].reverse().map((h,i)=>{
-     const res=h.approved?v.results.find(r=>r.quest===h.quest):null,y=count(Object.values(h.votes),Boolean);
-     const key=v.history.length-i-1;
-     return '<article class="rt-ballot"><header><strong>'+esc(questAttempt(s,h.quest,h.attempt||1))+'</strong>'+tag(t(h.approved?'approved':'rejected'),h.approved?'good':'evil')+'</header><p>'+esc(t('nowLeader',{name:playerName(s,h.leaderId)}))+'</p>'
-       +(h.initialTeam?.length?'<p>'+esc(t('initialSquad'))+' · '+h.initialTeam.map(id=>esc(playerName(s,id))).join(' · ')+'</p>':'')
-       +'<p>'+esc(t('finalSquad'))+' · '+h.team.map(id=>esc(playerName(s,id))).join(' · ')+'</p><details data-record="'+key+'" '+(s.records.has(String(key))?'open':'')+'><summary>'+esc(t('votesSummary',{y,n:Object.keys(h.votes).length-y}))+'</summary><div class="rt-chips">'+Object.entries(h.votes).map(([id,yes])=>tag(playerName(s,id)+' · '+t(yes?'approve':'reject'),yes?'good':'evil')).join('')+'</div></details>'
-       +(res?'<div class="rt-result '+(res.success?'good':'evil')+'">'+icon(res.success?'check':'cross',16)+'<strong>'+esc(t(res.success?'success':'fail'))+'</strong> · '+esc(t('anonymousCards',{s:res.successCount,f:res.failCount}))+'</div>':'')
-       +'<div class="rt-record-tools"><button type="button" class="rt-text-btn" data-open-vote="'+key+'">'+icon('eye',14)+esc(t('viewVoteResult'))+'</button>'
-       +(res?'<button type="button" class="rt-text-btn" data-open-mission="'+v.results.indexOf(res)+'">'+icon('flag',14)+esc(t('viewQuestResult'))+'</button>':'')+'</div></article>';
-   }).join(''):'<div class="rt-empty">'+icon('chatHistory',28)+'<p>'+esc(t('noHistory'))+'</p></div>')+'</div>';
- }else{
-   content='<div class="rt-journal-scroll" data-room-scroll="notes"><p class="rt-private">'+icon('lock',14)+esc(t('privateNotes'))+'</p><div class="rt-notes-list">'+v.players.filter(p=>p.id!==v.me).map(p=>'<label>'+person(s,p.id)+'<select data-note-id="'+esc(p.id)+'">'+marks.map(k=>option(k,t(k),(s.notes[p.id]||'uncertain')===k)).join('')+'</select></label>').join('')+'</div><label class="rt-field">'+esc(t('noteMemo'))+'<textarea rows="3" maxlength="3000" data-room-input="memo" placeholder="'+esc(t('notesPlaceholder'))+'">'+esc(s.notes._memo||'')+'</textarea></label></div>';
- }
- return '<section class="rt-panel rt-journal"><div class="rt-tabs" role="tablist">'+['chat','history','notes'].map((tab,i)=>'<button type="button" role="tab" aria-selected="'+(tab===s.tab)+'" class="'+(s.tab===tab?'active':'')+'" data-room-tab="'+tab+'">'+icon(['chat','chatHistory','notes'][i],17)+esc(t(tab))+'</button>').join('')+'</div><div role="tabpanel">'+content+'</div></section>';
+ return content;
+}
+function privateNotes(s){
+ const {v,t}=s;
+ return '<div class="rt-journal-scroll" data-room-scroll="notes"><p class="rt-private">'+icon('lock',14)+esc(t('privateNotes'))+'</p><div class="rt-notes-list">'+v.players.filter(p=>p.id!==v.me).map(p=>'<label>'+person(s,p.id)+'<select data-note-id="'+esc(p.id)+'">'+marks.map(k=>option(k,t(k),(s.notes[p.id]||'uncertain')===k)).join('')+'</select></label>').join('')+'</div><label class="rt-field">'+esc(t('noteMemo'))+'<textarea rows="3" maxlength="3000" data-room-input="memo" placeholder="'+esc(t('notesPlaceholder'))+'">'+esc(s.notes._memo||'')+'</textarea></label></div>';
 }
 function selectKeys(s,key,label,keys,value){
  return settingsRow(s,key,label,keys.map(k=>option(k,s.t(k),k===value)).join(''));
@@ -225,6 +216,8 @@ function dictationPanel(s){
 function modalContent(s){
  const {v,t}=s;
  switch(s.modal){
+ case 'notes':return [recordsText(s.ctx.lang,'notes'),privateNotes(s)];
+ case 'seatReadback':return seatReadback(s,s.readbackId);
  case 'role':{
    const me=v.players.find(p=>p.id===v.me),need=v.phase==='reveal'&&!me.confirmed;
    return [t(need?'roleConfirmation':'yourIntel'),privateRole(s)+btn(need?'confirm':'close',t(need?'confirmCard':'hideCard'),need?'check':'lock','primary')];
@@ -277,11 +270,57 @@ function remaining(s){
  };
  return '<section class="rt-panel rt-roster">'+panelTitle(t(v.phase==='ended'?'identities':'roster'),v.phase==='ended'?'eye':'users')+'<ul>'+v.players.map(row).join('')+'</ul></section>';
 }
-function recent(s){
- const {v,t}=s, r=v.results.at(-1), h=v.history.at(-1);
- if(!r&&!h)return '';
- const ballot=h?'<div class="rt-last-ballot"><div class="rt-mini-label">'+esc(t('lastProposal'))+' · '+esc(t('quest',{n:h.quest}))+'</div><div class="rt-latest-line">'+tag(t(h.approved?'approved':'rejected'),h.approved?'good':'evil')+'</div><div class="rt-chips">'+Object.entries(h.votes).map(([id,yes])=>tag(playerName(s,id)+' · '+t(yes?'approve':'reject'),yes?'good':'evil')).join('')+'</div></div>':'';
- return '<section class="rt-panel rt-latest">'+panelTitle(t('journals'),'flag')+(r?'<div class="rt-mini-label">'+esc(t('previousQuest'))+'</div><div class="rt-latest-line">'+tag(t('quest',{n:r.quest}))+tag(t(r.success?'success':'fail'),r.success?'good':'evil')+'</div><p>'+esc(t('anonymousCards',{s:r.successCount,f:r.failCount}))+'</p>':'')+ballot+'<button type="button" class="rt-text-btn" data-room-tab="history">'+esc(t('history'))+'</button></section>';
+const snapshots=new WeakMap();
+function paintSlot(node,markup) {
+ if(snapshots.get(node)===markup)return;
+ node.innerHTML=markup;
+ snapshots.set(node,markup);
+}
+function paintLedger(s,node) {
+ const html=renderRecordPanel(s,s.tab==='chat'?chatRecords(s):'');
+ if(snapshots.get(node)===html)return;
+ const template=document.createElement('template');
+ template.innerHTML=html;
+ const fresh=template.content.firstElementChild;
+ const old=node.firstElementChild;
+ if(!old){node.replaceChildren(fresh)}
+ else{
+   old.setAttribute('aria-label',fresh.getAttribute('aria-label'));
+   old.setAttribute('role',fresh.getAttribute('role'));
+   if(fresh.hasAttribute('aria-modal'))old.setAttribute('aria-modal','true');else old.removeAttribute('aria-modal');
+   const oldParts=[...old.children],newParts=[...fresh.children];
+   newParts.forEach((next,i)=>{
+     const prev=oldParts[i];
+     if(prev.outerHTML===next.outerHTML)return;
+     if(prev.classList.contains('rr-chat-body') && next.classList.contains('rr-chat-body')){
+       // Keep a focused input and its IME composition when new chat messages arrive.
+       const composer=prev.querySelector('form'), replacement=next.querySelector('form');
+       const sameControls=composer?.querySelector('input')?.placeholder===replacement?.querySelector('input')?.placeholder;
+       const keep=sameControls && composer && replacement;
+       if(keep){
+         for(const child of [...prev.children])if(child!==composer)child.remove();
+         for(const child of [...next.children]){
+           if(child===replacement)continue;
+           if(child.compareDocumentPosition(replacement)&Node.DOCUMENT_POSITION_FOLLOWING)prev.insertBefore(child,composer);else prev.append(child);
+         }
+         const input=composer.querySelector('input');
+         if(input.value!==s.chatDraft)input.value=s.chatDraft;
+       }else prev.replaceWith(next);
+     }else prev.replaceWith(next);
+   });
+ }
+ snapshots.set(node,html);
+}
+function layoutShell(s) {
+ if(s.root.querySelector('.rt-shell'))return;
+ s.root.innerHTML='<div class="rt-shell"><div data-shell-heading></div><div data-shell-track></div><div class="rt-layout rr-layout"><div class="rt-main rr-main"></div><div class="rr-split" data-records-resize role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="26" aria-valuemax="46" aria-controls="records-panel"><i></i></div><aside class="rr-aside"><div data-ledger-rail></div><div data-ledger-host></div></aside></div><button type="button" class="rr-backdrop" data-records-close tabindex="-1" aria-hidden="true"></button><div data-ledger-launch></div><div data-shell-overlay></div></div>';
+}
+function fitLedger(s) {
+ if(!s.root.isConnected||s.narrow||s.collapsed)return;
+ const aside=s.root.querySelector('.rr-aside');
+ if(!aside)return;
+ const height=Math.max(235,Math.min(760,window.innerHeight-Math.max(12,aside.getBoundingClientRect().top)-12));
+ aside.style.setProperty('--rr-height',Math.floor(height)+'px');
 }
 function draw(s){
  const {root,v,t}=s;
@@ -289,38 +328,66 @@ function draw(s){
  const active=document.activeElement,hadFocus=active&&root.contains(active);
  let focusKey='',focusVal='',selStart=null,selEnd=null;
  if(hadFocus){
-   for(const k of ['data-room-input','data-note-id','data-seat-id','data-room-action','data-kick','data-edit-bot','data-settings-tab','data-room-tab']){
+   for(const k of ['data-records-tab','data-record-summary','data-ledger-link','data-records-resize','data-records-collapse','data-records-open','data-records-close','data-records-notes','data-known-player','data-private-seat','data-public-seat','data-plaque-player','data-draft-seat','data-open-vote','data-open-mission','data-room-input','data-note-id','data-seat-id','data-room-action','data-kick','data-edit-bot','data-settings-tab']){
      if(active.hasAttribute(k)){focusKey=k;focusVal=active.getAttribute(k);break;}
    }
    if(active.tagName==='INPUT'||active.tagName==='TEXTAREA'){selStart=active.selectionStart;selEnd=active.selectionEnd;}
  }
- const scroll={};root.querySelectorAll('[data-room-scroll]').forEach(el=>{
+ const scroll=s.scrollMem;root.querySelectorAll('[data-room-scroll]').forEach(el=>{
+   if(!el.getClientRects().length)return;
    scroll[el.dataset.roomScroll]={y:el.scrollTop,atEnd:el.scrollHeight-el.clientHeight-el.scrollTop<8};
  });
- s.root.querySelectorAll('dialog[open]').forEach(d=>d.close());
  const ended=v.phase==='ended',lobby=v.phase==='lobby',local=!!(s.ctx.local||s.ctx.session?.local);
- const stateClass='rt-shell'+(s.prefs.motion?'':' rt-no-motion');
- root.innerHTML='<div class="'+stateClass+'" data-room-phase="'+esc(v.phase)+'" lang="'+(s.ctx.lang==='en'?'en':'zh-CN')+'"><header class="rt-heading"><div class="rt-heading-info"><span class="rt-header-emblem">'+icon('shield',25)+'</span><div><span class="rt-eyebrow">'+esc(t(local?'practiceLocal':'room'))+'</span>'+(local?'<strong class="rt-code">Avalon</strong>':'<button type="button" data-room-action="copyCode" title="'+esc(t('copyCode'))+'" class="rt-code">'+esc(v.code)+icon('copy',15)+'</button>')+'</div></div><div class="rt-header-tools">'+(local?'':btn('invite',t('invite'),'link'))+(lobby&&v.hostId===v.me?btn('settings',t('options'),'gear'):'')+'<button class="rt-icon-btn" title="'+esc(t('personal'))+'" aria-label="'+esc(t('personal'))+'" data-room-action="prefs" type="button">'+icon('sun',19)+'</button><button class="rt-icon-btn" title="'+esc(t('rulebook'))+'" aria-label="'+esc(t('rulebook'))+'" data-room-action="rules" type="button">'+icon('book',19)+'</button></div></header>'+(lobby?'':questTrack(s))+privateClues(s)+'<div class="rt-layout"><div class="rt-main">'+numberedTable(s)+'<div class="rt-speech-slot" data-room-speech></div><div class="rt-voice-slot" data-room-voice></div>'+journals(s)+'</div><aside class="rt-aside">'+stage(s)+(lobby?lineup(s):ended?'':v.phase==='reveal'?'':identitySummary(s))+(lobby||ended?remaining(s):recent(s))+'<button type="button" data-room-action="leave" class="rt-leave">'+icon('leave',16)+esc(t('leave'))+'</button></aside></div>'+renderOverlay(s)+'</div>';
+ layoutShell(s);
+ const shell=root.querySelector('.rt-shell');
+ shell.className='rt-shell'+(s.prefs.motion?'':' rt-no-motion')+(s.drawer?' rr-drawer-open':'')+(s.collapsed?' rr-folded':'');
+ shell.lang=s.ctx.lang==='en'?'en':'zh-CN';
+ shell.dataset.roomPhase=v.phase;
+ if(v.phase==='missionReveal'&&v.reveal?.kind==='mission')shell.dataset.questResult=v.reveal.success?'success':'failure';else delete shell.dataset.questResult;
+ if(ended&&v.winner)shell.dataset.winningSide=v.winner;else delete shell.dataset.winningSide;
+ shell.style.setProperty('--records-w',s.width+'%');
+ const split=shell.querySelector('[data-records-resize]');
+ split.setAttribute('aria-valuenow',String(Math.round(s.width)));
+ split.setAttribute('aria-label',recordsText(s.ctx.lang,'resize'));
+ paintSlot(shell.querySelector('[data-shell-heading]'),'<header class="rt-heading"><div class="rt-heading-info"><span class="rt-header-emblem">'+icon('shield',25)+'</span><div><span class="rt-eyebrow">'+esc(t(local?'practiceLocal':'room'))+'</span>'+(local?'<strong class="rt-code">Avalon</strong>':'<button type="button" data-room-action="copyCode" title="'+esc(t('copyCode'))+'" class="rt-code">'+esc(v.code)+icon('copy',15)+'</button>')+'</div></div><div class="rt-header-tools">'+(local?'':btn('invite',t('invite'),'link'))+(lobby&&v.hostId===v.me?btn('settings',t('options'),'gear'):'')+'<button class="rt-icon-btn" title="'+esc(t('personal'))+'" aria-label="'+esc(t('personal'))+'" data-room-action="prefs" type="button">'+icon('sun',19)+'</button><button class="rt-icon-btn" title="'+esc(t('rulebook'))+'" aria-label="'+esc(t('rulebook'))+'" data-room-action="rules" type="button">'+icon('book',19)+'</button></div></header>');
+ paintSlot(shell.querySelector('[data-shell-track]'),questTrack(s));
+ const center=shell.querySelector('.rr-main');
+ paintSlot(center,(v.phase!=='lobby'&&v.phase!=='ended'?privateClues(s):'')+numberedTable(s)+stage(s)+'<div class="rt-speech-slot" data-room-speech></div><div class="rt-voice-slot" data-room-voice></div>'+
+   (v.phase!=='lobby'&&v.phase!=='ended'?identitySummary(s):'')+(lobby?lineup(s):'')+(lobby||ended?remaining(s):'')+
+   '<button type="button" data-room-action="leave" class="rt-leave">'+icon('leave',16)+esc(t('leave'))+'</button>');
+ paintLedger(s,shell.querySelector('[data-ledger-host]'));
+ paintSlot(shell.querySelector('[data-ledger-rail]'),collapsedRail(s));
+ paintSlot(shell.querySelector('[data-ledger-launch]'),recordLauncher(s));
+ const overlay=shell.querySelector('[data-shell-overlay]');
+ paintSlot(overlay,renderOverlay(s));
  if(!local)s.ctx.mountVoice?.(root.querySelector('[data-room-voice]'), v, s.ctx);
  mountSpeechControls(root.querySelector('[data-room-speech]'),s.speech,v,s.ctx.lang);
  if(s.modal){
    const dialog=root.querySelector('[data-room-dialog]');
-   if(dialog)dialog.showModal();
+   if(dialog&&!dialog.open)dialog.showModal();
  }
  root.querySelectorAll('[data-room-scroll]').forEach(el=>{
    const old=scroll[el.dataset.roomScroll];
    if(el.dataset.roomScroll==='chat'&&(!old||old.atEnd))el.scrollTop=el.scrollHeight;
    else if(old)el.scrollTop=old.y;
  });
- if(focusKey){
+ if(focusKey&&!active.isConnected){
    const scope=s.modal?root.querySelector('dialog'):root;
    const restore=Array.from(scope?.querySelectorAll('['+focusKey+']')||[]).find(el=>el.getAttribute(focusKey)===focusVal);
    if(restore&&!restore.disabled){restore.focus({preventScroll:true});if(selStart!==null&&restore.setSelectionRange)try{restore.setSelectionRange(selStart,selEnd)}catch{/* unsupported input */}}
  }
  if(s.modal==='link')root.querySelector('[data-room-input="copylink"]')?.select();
+ // Cached fragments can survive many draws. Only undo disabled state introduced
+ // by this pending action, leaving server/phase-disabled controls intact.
+ for(const el of root.querySelectorAll('[data-awaiting-action]')){
+   el.disabled=false;delete el.dataset.awaitingAction;
+ }
  if(s.busy)root.querySelectorAll('[data-room-action],[data-seat-id]').forEach(el=>{
-   if(el.tagName==='BUTTON'&&!['close','prefs','showCard','rules'].includes(el.dataset.roomAction))el.disabled=true;
+   if(el.tagName==='BUTTON'&&!el.disabled&&!['close','prefs','showCard','rules'].includes(el.dataset.roomAction)){
+     el.dataset.awaitingAction='true';el.disabled=true;
+   }
  });
+ fitLedger(s);
  countdown(s);
 }
 function closeLocalDialog(s){
@@ -328,10 +395,16 @@ function closeLocalDialog(s){
  s.modal=null;s.modalError=null;
 }
 function setup(root){
- const s={root,v:null,ctx:null,t:null,stamp:'',tab:'chat',modal:null,form:null,target:'',busy:false,chatDraft:'',notes:{},records:new Set(),prefs:read('avalon.play.preferences',{sound:false,motion:!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches})};
+ const s={root,v:null,ctx:null,t:null,stamp:'',tab:'overview',modal:null,form:null,target:'',busy:false,chatDraft:'',notes:{},records:new Set(),closedRecords:new Set(),scrollMem:{},width:clampWidth(read('avalon.records.width',33.33)),collapsed:!!read('avalon.records.collapsed',false),drawer:false,prefs:read('avalon.play.preferences',{sound:false,motion:!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches})};
  states.set(root,s);
  s.dictReview=null;s.settingsTab='ruleSettings';
  const events=new AbortController();s.events=events;
+ const media=window.matchMedia('(max-width:760px)');s.narrow=media.matches;
+ media.addEventListener('change',e=>{s.narrow=e.matches;s.drawer=false;draw(s)},{signal:events.signal});
+ let resizeFrame=0;
+ const refit=()=>{if(!resizeFrame)resizeFrame=requestAnimationFrame(()=>{resizeFrame=0;fitLedger(s);});};
+ window.addEventListener('resize',refit,{signal:events.signal,passive:true});
+ window.addEventListener('scroll',refit,{signal:events.signal,passive:true});
  const listen=(name,handler,capture=false)=>root.addEventListener(name,handler,{capture,signal:events.signal});
  s.speech=createRoomSpeech({
    onAction:(type,payload)=>s.ctx.act(type,payload||{}),
@@ -348,7 +421,39 @@ function setup(root){
  });
  listen('error',e=>{if(e.target.matches?.('[data-role-art]'))e.target.hidden=true},true);
  listen('cancel',e=>{if(e.target.matches('[data-room-dialog]')){e.preventDefault();closeLocalDialog(s);draw(s)}},true);
- listen('toggle',e=>{if(e.target.hasAttribute?.('data-record')){if(e.target.open)s.records.add(e.target.dataset.record);else s.records.delete(e.target.dataset.record)}},true);
+ function sizeRecords(width){
+   s.width=clampWidth(width);
+   const shell=root.querySelector('.rt-shell');
+   shell?.style.setProperty('--records-w',s.width+'%');
+   shell?.querySelector('[data-records-resize]')?.setAttribute('aria-valuenow',String(Math.round(s.width)));
+ }
+ listen('pointerdown',e=>{
+   if(!e.target.closest('[data-records-resize]')||s.narrow||e.button!==0)return;
+   e.preventDefault();root.setPointerCapture(e.pointerId);s.resizing=e.pointerId;
+ });
+ listen('pointermove',e=>{
+   if(s.resizing!==e.pointerId)return;
+   const r=root.querySelector('.rr-layout').getBoundingClientRect();
+   sizeRecords(100*(r.right-e.clientX)/r.width);
+ });
+ const stopResize=e=>{if(s.resizing!==e.pointerId)return;s.resizing=null;write('avalon.records.width',s.width);};
+ listen('pointerup',stopResize);listen('pointercancel',stopResize);
+ listen('keydown',e=>{
+   if(e.target.matches('[data-records-resize]')&&['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){
+     e.preventDefault();sizeRecords(e.key==='Home'?26:e.key==='End'?46:s.width+(e.key==='ArrowLeft'?2:-2));write('avalon.records.width',s.width);return;
+   }
+   if(e.target.matches('[data-records-tab]')&&['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){
+     e.preventDefault();const tabs=['overview','proposals','chat'],idx=tabs.indexOf(s.tab);
+     s.tab=tabs[e.key==='Home'?0:e.key==='End'?2:(idx+(e.key==='ArrowLeft'?2:1))%3];
+     draw(s);root.querySelector('[data-records-tab="'+s.tab+'"]').focus({preventScroll:true});return;
+   }
+   if(!s.drawer||!s.narrow||s.modal)return;
+   if(e.key==='Escape'){e.preventDefault();s.drawer=false;draw(s);root.querySelector('[data-records-open]')?.focus({preventScroll:true});}
+   if(e.key==='Tab'){
+     const controls=[...root.querySelector('[data-records-panel]').querySelectorAll('button:not([disabled]),[tabindex="0"],summary,input,select,textarea')].filter(el=>el.tabIndex>=0&&el.getClientRects().length&&!el.closest('details:not([open]) :not(summary)'));
+     if(controls.length&&((e.shiftKey&&e.target===controls[0])||(!e.shiftKey&&e.target===controls.at(-1)))){e.preventDefault();controls[e.shiftKey?controls.length-1:0].focus();}
+   }
+ });
  listen('input',e=>{
    const key=e.target.dataset.roomInput;
    if(key==='chat')s.chatDraft=e.target.value;
@@ -390,16 +495,48 @@ function setup(root){
  });
  listen('click',e=>{
    if(!s.v)return;
-   const hit=e.target.closest('[data-room-action],[data-room-tab],[data-open-vote],[data-open-mission],[data-settings-tab],[data-seat-id],[data-kick],[data-edit-bot],dialog');
+   const records=e.target.closest('[data-records-tab],[data-records-open],[data-records-close],[data-records-collapse],[data-records-notes],[data-ledger-link],[data-overview-index],[data-record-summary]');
+   if(records){
+     if(records.hasAttribute('data-records-tab'))s.tab=records.dataset.recordsTab;
+     else if(records.hasAttribute('data-records-collapse')){s.collapsed=!s.collapsed;write('avalon.records.collapsed',s.collapsed);}
+     else if(records.hasAttribute('data-records-open'))s.drawer=true;
+     else if(records.hasAttribute('data-records-close'))s.drawer=false;
+     else if(records.hasAttribute('data-records-notes'))s.modal='notes';
+     else if(records.hasAttribute('data-record-summary')){
+       e.preventDefault();const details=records.closest('details'),key=records.dataset.recordSummary;
+       details.open=!details.open;
+       if(details.open){s.records.add(key);s.closedRecords.delete(key)}else{s.records.delete(key);s.closedRecords.add(key)}
+       return;
+     }else{
+       const index=records.dataset.ledgerLink??records.dataset.overviewIndex;
+       s.tab='proposals';s.records.add(index);s.closedRecords.delete(index);draw(s);
+       const summary=root.querySelector('[data-record-summary="'+index+'"]');
+       const box=summary?.closest('[data-records-scroll]');
+       if(box&&summary)box.scrollTop+=summary.getBoundingClientRect().top-box.getBoundingClientRect().top-8;
+       summary?.focus({preventScroll:true});return;
+     }
+     draw(s);
+     if(records.hasAttribute('data-records-open'))root.querySelector('.rr-close')?.focus({preventScroll:true});
+     if(records.hasAttribute('data-records-close'))root.querySelector('[data-records-open]')?.focus({preventScroll:true});
+     if(records.hasAttribute('data-records-collapse'))root.querySelector(s.collapsed?'.rr-collapsed':'.rr-hide')?.focus({preventScroll:true});
+     return;
+   }
+   const privateSeat=e.target.closest('[data-private-seat]'),publicSeat=e.target.closest('[data-public-seat]');
+   if(privateSeat){
+     const id=privateSeat.dataset.privateSeat;
+     if(!s.cluesHidden && s.v.private.known.includes(id)){
+       s.modal='role';draw(s);
+       const row=root.querySelector('[data-known-player="'+CSS.escape(id)+'"]');
+       row?.focus({preventScroll:true});row?.scrollIntoView({block:'nearest'});
+     }return;
+   }
+   if(publicSeat){s.readbackId=publicSeat.dataset.publicSeat;s.modal='seatReadback';draw(s);return;}
+   const hit=e.target.closest('[data-plaque-player],[data-room-action],[data-open-vote],[data-open-mission],[data-settings-tab],[data-seat-id],[data-kick],[data-edit-bot],dialog');
    if(!hit||!root.contains(hit))return;
    if(hit.tagName==='DIALOG'){
      const r=hit.getBoundingClientRect();
      if(e.target===hit&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)){closeLocalDialog(s);draw(s)}
      return;
-   }
-   if(hit.dataset.roomTab){
-     s.tab=hit.dataset.roomTab;const skip=hit.closest('.rt-journal')===null;
-     draw(s);if(skip)root.querySelector('.rt-journal')?.scrollIntoView({behavior:'instant',block:'nearest'});return;
    }
    if(hit.hasAttribute('data-open-vote')||hit.hasAttribute('data-open-mission')){
      const vote=hit.hasAttribute('data-open-vote');
@@ -412,8 +549,8 @@ function setup(root){
      s.profileId=p.id;s.profile={difficulty:p.difficulty,personality:p.personality};s.modal='botProfile';draw(s);return;
    }
    if(hit.dataset.kick){s.target=hit.dataset.kick;s.modal='kick';draw(s);return}
-   if(hit.dataset.seatId){
-     const {v,t}=s,id=hit.dataset.seatId;
+   if(hit.dataset.seatId||hit.dataset.plaquePlayer){
+     const {v,t}=s,id=hit.dataset.seatId||hit.dataset.plaquePlayer;
      if(!['propose','initialTeam','finalTeam'].includes(v.phase)||v.leaderId!==v.me||s.busy)return;
      const remove=v.team.includes(id),limit=v.questSizes[v.quest-1];
      if(!remove&&v.team.length>=limit){s.ctx.toast(t('teamLimit',{n:limit}));return}
@@ -496,7 +633,7 @@ async function handle(s,k){
  case 'inspect':return act(s,'inspect',{target:s.target},()=>{s.target='';s.modal='role'});
  case 'strike':if(!s.target)return;s.modal='strike';break;
  case 'doStrike':return act(s,'assassinate',{target:s.target},()=>{s.modal=null;s.target=''});
- case 'return':case 'rematch':return act(s,'rematch',{},()=>{s.modal=null;s.tab='chat'});
+ case 'return':case 'rematch':return act(s,'rematch',{},()=>{s.modal=null;s.tab='overview'});
  default:return;
  }
  draw(s);
@@ -510,7 +647,7 @@ export function renderRoom(root,view,context){
  if(reset){
    s.cluesHidden=read(localNoteKey(view)+'.hideClues',false);
    s.dictReview=null;s.speechError=null;
-   s.modal=null;s.tab='chat';s.target='';s.chatDraft='';s.chatByAudience={};s.chatChannel=view.phase==='assassinate'&&view.private.faction==='evil'?'evil':'public';s.records.clear();s.notes=read(localNoteKey(view),{});s.stamp='';
+   s.modal=null;s.tab='overview';s.target='';s.chatDraft='';s.chatByAudience={};s.chatChannel=view.phase==='assassinate'&&view.private.faction==='evil'?'evil':'public';s.records.clear();s.closedRecords.clear();s.scrollMem={};s.drawer=false;s.notes=read(localNoteKey(view),{});s.stamp='';
  }else if(old.phaseId!==view.phaseId){
    s.target='';if(s.prefs.sound)sound();
    if(old.phase==='assassinate'||view.phase==='assassinate'){

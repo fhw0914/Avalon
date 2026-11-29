@@ -8,6 +8,7 @@ import time
 
 from playwright.async_api import async_playwright, expect
 from practice import setup, step
+from round_checks import records_tab, close_drawer
 from table import control
 from acoustic_question import ADAPTER, decode_question
 
@@ -126,6 +127,7 @@ async def run(url,lang):
     question = '3号，你为什么上一轮反对我的车？' if lang=='zh' else 'Seat 3, why did you reject my team?'
     decoded = decode_question() if lang=='en' else ''
     async def ask(page):
+        await records_tab(page,'chat')
         if lang=='en':
             await page.evaluate('text=>window.qaDecoded=text',decoded)
             assert await page.evaluate('qaRecognitionStarts')==0

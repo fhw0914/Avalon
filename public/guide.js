@@ -7,7 +7,7 @@ const role = (id, side, name, summary, play) => ({
 
 export const roleCatalog = [
   role('merlin', 'good', pair('梅林', 'Merlin'),
-    pair('开局看见除莫德雷德外的所有坏人，包括奥伯伦。', 'At the opening reveal, Merlin sees every Evil player except Mordred, including Oberon.'),
+    pair('开局知道除莫德雷德外所有坏人的阵营，包括奥伯伦。名单只显示座位与坏人阵营，具体角色仍保密。', 'Learns the Evil loyalty of every Evil player except Mordred, including Oberon. These seats’ individual characters stay hidden from Merlin.'),
     pair('你知道谁可能破坏任务，却不能暴露自己。用大家都能观察到的投票和任务记录来解释你的判断。', 'Guide the group using evidence everyone can see. If the Assassin identifies you after three successful Quests, Evil wins.')),
   role('percival', 'good', pair('派西维尔', 'Percival'),
     pair('看见可能是梅林的人选。梅林和莫甘娜同时在场时，无法区分二人。', 'Sees Merlin and Morgana together as possible Merlins. Percival cannot tell which is which.'),
@@ -16,19 +16,19 @@ export const roleCatalog = [
     pair('开局没有额外身份信息。任务中只能提交成功牌。', 'Begins with no knowledge of other players’ loyalties. Must play Success on every Quest.'),
     pair('比较队伍组成、公开投票和任务结果。从多轮证据推断阵营；一次任务成功仍可能有坏人在队。', 'Compare team choices, public votes and Quest results. An Evil player can choose Success, so a successful Quest does not clear everyone on it.')),
   role('assassin', 'evil', pair('刺客', 'Assassin'),
-    pair('认识除奥伯伦以外的坏人队友。好人达成三次任务成功后，由刺客指认梅林。', 'Recognizes Evil allies except Oberon. After three successful Quests, the Assassin makes the final guess at Merlin.'),
+    pair('按本桌定制规则，私下知道每位非奥伯伦坏人队友的座位和具体角色。三项任务成功后，由你指认梅林。', 'Under this table’s house rule, sees the seat and exact character of each Evil ally except Oberon. After three successful Quests, the Assassin names Merlin.'),
     pair('坏人可在刺杀前讨论。只有你能提交目标，且只有一次机会：猜中梅林，坏人获胜。', 'Evil may discuss the final choice together. Only you can name the target, and you get one attempt. A correct guess wins the game for Evil.')),
   role('morgana', 'evil', pair('莫甘娜', 'Morgana'),
-    pair('认识除奥伯伦以外的坏人队友。派西维尔会将你与梅林一同看作候选人。', 'Recognizes Evil allies except Oberon. Appears to Percival alongside Merlin as a possible Merlin.'),
+    pair('私下知道每位非奥伯伦坏人队友的具体角色。派西维尔会将你与梅林一同看作候选人。', 'Privately learns each Evil ally’s exact character except Oberon’s. Appears to Percival alongside Merlin as a possible Merlin.'),
     pair('利用派西维尔无法区分你的特点来争取信任。梅林仍可以看见你属于坏人。', 'Earn Percival’s trust by making a convincing case for your team choices. Merlin can still see your Evil loyalty.')),
   role('mordred', 'evil', pair('莫德雷德', 'Mordred'),
-    pair('梅林在开局时看不见你。你认识除奥伯伦以外的坏人队友。', 'Remains hidden from Merlin at the opening reveal. Recognizes Evil allies except Oberon.'),
+    pair('梅林开局看不见你。你私下知道每位非奥伯伦坏人队友的具体角色，他们也能认出你是莫德雷德。', 'Remains hidden from Merlin at the opening reveal. Learns the exact characters of Evil allies except Oberon. Those allies recognize Mordred by name.'),
     pair('你在梅林视野中留下盲点，但投票和任务结果仍可能暴露你的阵营。', 'Merlin begins with a gap in their information. Your votes and team choices can still give your loyalty away.')),
   role('oberon', 'evil', pair('奥伯伦', 'Oberon'),
-    pair('你和其他坏人开局互不相识。梅林仍然看得见你。', 'Neither sees the other Evil players nor appears to them at the opening reveal. Merlin can see Oberon.'),
+    pair('你和其他坏人开局互不相识。梅林能认出你是坏人，你的具体角色对梅林保密。', 'Begins without knowledge of other Evil players, and they cannot recognize Oberon. Merlin sees this seat’s Evil loyalty only.'),
     pair('你仍与坏人共享胜负，可以提交失败牌，并在刺杀阶段参与坏人讨论。', 'You share Evil’s victory conditions, can play Fail on a Quest, and may join Evil’s discussion during assassination.')),
   role('minion', 'evil', pair('莫德雷德的爪牙', 'Minion of Mordred'),
-    pair('认识除奥伯伦以外的坏人队友，没有其他特殊能力。', 'Recognizes Evil allies except Oberon. Has no additional special ability.'),
+    pair('私下知道每位非奥伯伦坏人队友的具体角色。其他能互认的坏人也会知道你是普通爪牙。', 'Privately learns the exact characters of Evil allies except Oberon. Those allies also see this seat identified as a Minion of Mordred.'),
     pair('每次任务可选择成功或失败。有时主动帮助任务成功，可以为下一次组队争取信任。', 'Choose Success or Fail on each Quest you join. A well-timed Success can win trust for a later team proposal.')),
 ];
 
@@ -81,8 +81,8 @@ const chapters = [
     paragraphs: [
       pair('房主选择 5–10 人、角色配置和可选规则，分享房间码或邀请链接。所有人准备后开始。系统随机指定首任队长，洗牌分配身份。仅查看自己的角色卡与系统允许的认人信息。所有人确认后进入组队。', 'Choose 5–10 seats, a line-up and any variants, then share the room code or invitation. When everyone is ready, the host starts. The game randomly selects the first Leader and deals secret roles. Read your own card and permitted information. Team building begins once everyone confirms.'),
       pair('在“单人练习”输入昵称，选 5–10 人桌，其余座位自动补人机。游戏与存档在此浏览器中运行。和朋友使用不同设备时，选择“创建房间”并分享邀请。房主可以在等待室移动座位或随机排座。开局后即使重连或更换队长，座号也保持固定。', 'For Solo practice, enter a nickname and choose 5–10 seats. Bots fill the remaining seats and this browser runs and saves the game. To play across devices, create a room and share the invitation. The host can move or shuffle seats in the lobby. Once play begins, reconnecting or rotating the Leader preserves seat numbers.'),
-      pair('开局认人按三种视野处理。除奥伯伦外的坏人互认。梅林看见除莫德雷德以外的坏人。派西维尔看见梅林与在场的莫甘娜，不能分辨二者。普通忠臣没有额外信息。', 'Evil players recognize one another except Oberon. Merlin sees all Evil players except Mordred. Percival sees Merlin and, if present, Morgana without distinguishing them. Ordinary Loyal Servants have no extra information.'),
-      pair('查看“秘密身份确认”中的目标和名单，再点“我已确认身份”。对局中可打开“我的身份与已知信息”。圆桌的私密线索栏会列出你有权知道的座号和昵称。例如刺客看到“坏人队友”，派西维尔看到外观相同的候选标记；未启用莫甘娜时直接显示梅林。奥伯伦会看到双方无法互认的说明。点“暂时隐藏”收起线索栏及座位标记。', 'Read the objective and seat list in Private identity confirmation, then confirm your role. During play, reopen My role & information. The private clue banner lists permitted seats and names. The Assassin sees Evil allies, while Percival sees identically marked candidates, or Merlin alone if Morgana is absent. Oberon sees an explanation of mutual isolation. Hide clues conceals both the banner details and the private seat markers.'),
+      pair('本桌采用定制开局规则。刺客、莫甘娜、莫德雷德和普通爪牙私下看到其他非奥伯伦坏人队友的具体角色；经典实体规则只要求这些队友互认。奥伯伦与其他坏人双向隔离。梅林只知道除莫德雷德外的坏人阵营，包括奥伯伦。派西维尔看到外观相同的候选人，普通忠臣没有额外开局线索。', 'This table has a house rule. The Assassin, Morgana, Mordred and ordinary Minions privately learn the exact characters of other non-Oberon Evil allies. The classic tabletop reveal requires only mutual recognition. Oberon and the other Evil players cannot recognize one another. Merlin sees Evil loyalty only, including Oberon and excluding Mordred. Percival sees identically marked candidates. Loyal Servants receive no opening clues.'),
+      pair('查看“秘密身份确认”中的目标和名单，再点“我已确认身份”。对局中可打开“我的身份与已知信息”。圆桌的私密线索栏会列出你有权知道的座号和昵称。例如刺客点开私密队友标记，可查阅“3 号 Elian · 莫甘娜”这样的角色详情。派西维尔看到相同的候选标记；未启用莫甘娜时直接显示梅林。奥伯伦会看到双方无法互认的说明。点“暂时隐藏”收起线索栏及座位标记。', 'Read the objective and seat list in Private identity confirmation, then confirm your role. During play, reopen My role & information. The private clue banner lists permitted seats and names. For example, the Assassin can open a private ally marker to see a detail such as “Seat 3 · Elian · Morgana”. Percival sees identical candidate markers, or Merlin alone if Morgana is absent. Oberon sees an explanation of mutual isolation. Hide clues conceals both the banner details and the private seat markers.'),
     ],
   },
   {
@@ -117,6 +117,13 @@ const chapters = [
     ],
   },
   {
+    title: pair('读圆桌与对局记录', 'Read the table & game record'),
+    paragraphs: [
+      pair('桌边内侧的铭牌按顺时针显示座号，对应外侧的昵称。队长、当前发言者和任务队伍会高亮；麦克风与音量在语音区控制。房主只能在开局前调换座位。本局开始后，座号随玩家保留，包括掉线和托管期间。', 'Match the numbered plaque inside the table edge to the name directly outside it. Highlights identify the Leader, speaker and task team. Use the voice controls for microphones and volume. The host may rearrange seats before play. Once started, a player keeps the same number through disconnects and caretaker control.'),
+      pair('桌面右侧的对局记录可折叠、调宽并独立滚动。手机上点“对局记录”打开底部抽屉。按任务和组队次数查找记录；点总览中的一行，可以查看当时的队长、初始与最终队伍、每个人的公开选票及票数。任务只列匿名牌数、结果和比分。聊天也能在记录中回看。湖中仙女的真实查验结果始终只供查验者查看。', 'On desktop, the game record stays beside the table and can be resized, collapsed and scrolled independently. On mobile, open the game record drawer. Find a Quest and proposal attempt, then open its overview row to see the Leader, initial and final teams, each revealed vote and the tally. Quest entries contain anonymous card totals, outcome and score. Chat has its own view. Only the Lady examiner learns the inspected player’s actual loyalty.'),
+    ],
+  },
+  {
     title: pair('听 AI 发言与点名提问', 'Hear the bots & ask a player'),
     paragraphs: [
       pair('房主选择“文字与朗读”或“互动语音”后，点“开启 AI 声音”，再用“试听”检查本机输出。新发言按顺序自动朗读，与中文字幕或英文字幕一致。可以暂停、跳过、重听及调整各座位音量。普通话和英语均可使用设备上的声音，也可由内置语音引擎在设备上合成。', 'With Text and speech or Interactive voice selected, press Enable AI voices and Test audio. Upcoming lines play in order with matching subtitles. You can pause, skip, replay, or adjust each seat’s volume. English and Mandarin use device voices or a bundled on-device speech engine.'),
@@ -127,7 +134,7 @@ const chapters = [
     title: pair('实体桌游参考', 'At a physical table'),
     paragraphs: [
       pair('经典版含 14 张角色牌（6 个特殊角色、5 忠臣、3 爪牙），10 张任务牌，5 枚队员标记，20 枚投票标记，5 枚计分标记，以及队长、轮次与投票轨道标记。另有 3 张双面计分板、2 张可选阵营牌与 1 枚湖中仙女标记。', 'The classic set includes 14 Character cards (six specials, five servants, three minions), 10 Quest cards, five Team tokens, 20 Vote tokens, five Score markers, and the Leader, Round and Vote Track markers. It also includes three double-sided boards, two optional Loyalty cards and the Lady token.'),
-      pair('实体认人：所有人闭眼握拳。除奥伯伦外的坏人睁眼互认后闭眼。除莫德雷德外的坏人竖拇指，梅林睁眼确认后复位。若有派西维尔，梅林与莫甘娜（如在场）竖拇指供其确认，最后全员睁眼。每步留出停顿。', 'For a spoken reveal, everyone closes their eyes and makes a fist. Evil except Oberon open their eyes, recognize one another, then close them. Evil except Mordred raise their thumbs for Merlin, then reset. If Percival is present, Merlin and Morgana (if present) raise their thumbs for Percival, then reset. Pause between steps before everyone opens their eyes.'),
+      pair('经典实体版认人只互认坏人阵营。所有人闭眼握拳。除奥伯伦外的坏人睁眼互认后闭眼。除莫德雷德外的坏人竖拇指，梅林睁眼确认后复位。若有派西维尔，梅林与莫甘娜（如在场）竖拇指供其确认，最后全员睁眼。每步留出停顿。', 'In the classic tabletop reveal, Evil teammates recognize loyalty only. Everyone closes their eyes and makes a fist. Evil except Oberon open their eyes, recognize one another, then close them. Evil except Mordred raise their thumbs for Merlin, then reset. If Percival is present, Merlin and Morgana (if present) raise their thumbs for Percival, then reset. Pause between steps before everyone opens their eyes.'),
       pair('实体任务牌应面朝下提交，洗匀后再公开。弃牌可交给另一名未入选玩家并另行洗匀，以免追溯来源。网页版由系统完成秘密认人与匿名结算。', 'At the table, collect Quest cards face down and shuffle them before revealing. A different player can collect and shuffle discarded cards separately to prevent tracing a submission. Online play handles the reveal and anonymous totals automatically.'),
     ],
   },

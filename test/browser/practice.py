@@ -82,7 +82,7 @@ async def step(page):
         size=state['questSizes'][state['quest']-1]
         if len(state['team'])<size:
             candidate=next(p['id'] for p in state['players'] if p['id'] not in state['team'])
-            button=page.locator(f'button[data-seat-id="{candidate}"][aria-pressed="false"]')
+            button=page.locator(f'button[data-draft-seat="{candidate}"][aria-pressed="false"]')
             if await button.is_visible() and await button.is_enabled():await button.click()
         else: action=phase
     elif phase=='discussion' and state['discussion']['speakerId']==me:action='endVoiceTurn'

@@ -8,6 +8,7 @@ export const QUEST_SIZES = {
 const EVIL_COUNTS = {5: 2, 6: 2, 7: 3, 8: 3, 9: 3, 10: 4};
 const OPTIONAL = ['percival', 'morgana', 'mordred', 'oberon'];
 const GOOD = ['merlin', 'percival', 'loyal'];
+const MUTUALLY_VISIBLE_EVIL = new Set(['assassin','morgana','mordred','minion']);
 const DIFFICULTIES = ['easy','normal','hard','expert'];
 const PERSONALITIES = ['analytical','aggressive','cautious','sociable','quiet','unpredictable'];
 const BOT_NAMES = ['Aldric','Rowan','Isolde','Tamsin','Carys','Bedwyr','Arden','Elian','Bran','Nimue',
@@ -625,17 +626,23 @@ export function applyAction(room, id, action, now = Date.now(), controller = 'hu
 function knowledge(room, id) {
   const role = room.roles[id];
   if (!role) return [];
-  return room.players.filter(p => {
+  const roster = room.finalSeats ?? room.players;
+  return roster.filter(p => {
     if (p.id === id) return false;
     const other = room.roles[p.id];
     if (role === 'merlin') return faction(other) === 'evil' && other !== 'mordred';
     if (role === 'percival') return other === 'merlin' || other === 'morgana';
-    return faction(role) === 'evil' && role !== 'oberon' && faction(other) === 'evil' && other !== 'oberon';
+    return MUTUALLY_VISIBLE_EVIL.has(role) && MUTUALLY_VISIBLE_EVIL.has(other);
   }).map(p => p.id);
 }
 export function viewRoom(room, id, now = Date.now()) {
-  activePlayer(room, id);
+  const viewer = activePlayer(room,id);
   const role = room.roles[id] ?? null;
+  const known = knowledge(room,id);
+  // V3 house rule. Only cards already visible to this Evil seat get an exact label.
+  // Derive the map at read time so reconnects and older saved games need no migration.
+  const knowsAllies = MUTUALLY_VISIBLE_EVIL.has(role);
+  const knownRoles = knowsAllies ? Object.fromEntries(known.map(ally=>[ally,room.roles[ally]])) : {};
   const roster = room.finalSeats ?? room.players;
   const players = roster.map((seat, i) => {
     const p = room.players.find(current => current.id === seat.id);
@@ -662,9 +669,9 @@ export function viewRoom(room, id, now = Date.now()) {
         channel:room.playbackGate.channel,needsAck:room.playbackGate.pending.includes(id)} : null,
     team:room.team, rejections:room.rejections, history:room.history, results:room.results,
     submissions:Object.keys(room.cards).length, ladyId:room.ladyId, ladyUsed:room.ladyUsed,
-    private:{role, playbackEnabled:!!activePlayer(room,id).playbackEnabled,
+    private:{role,known,knownRoles,playbackEnabled:!!viewer.playbackEnabled,
       knownType:role==='merlin'?'visibleEvil':role==='percival'?(getDeck(room.settings).includes('morgana')?'merlinCandidates':'merlin'):
-        role && faction(role)==='evil' && role!=='oberon'?'evilAllies':'none',faction:role ? faction(role) : null, known:knowledge(room, id),
+        knowsAllies?'evilAllies':'none',faction:role ? faction(role) : null,
       inspections:room.inspections[id] ?? [], submitted:has(room.cards, id),
       voted:has(room.votes, id), assassinTargets},
     chat, startedAt:room.startedAt, endedAt:room.endedAt,

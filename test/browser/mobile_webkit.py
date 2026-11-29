@@ -7,6 +7,7 @@ from pathlib import Path
 
 from playwright.async_api import async_playwright, expect
 
+from round_checks import records_tab, close_drawer
 from table import control, enter, perform, set_language
 
 
@@ -97,9 +98,11 @@ async def run(url):
             await assert_fits(page)
 
             voice_result = await check_listening(page)
+            await records_tab(page,'chat')
             await page.locator('[data-room-input="chat"]').fill('My microphone is unavailable.')
             await perform(page, 'send', 'chat')
             await expect(page.locator('.rt-chat-line p').last).to_have_text('My microphone is unavailable.')
+            await close_drawer(page)
             lobby = await perform(page, 'fillBots', 'settings')
             assert sum(p['isBot'] for p in lobby['players']) == 4
             await expect(page.locator('.rt-seat .rt-bot-badge')).to_have_count(4)

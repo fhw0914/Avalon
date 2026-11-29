@@ -40,9 +40,10 @@ Players opt into room audio. Listen without a microphone, select and test an inp
 | 困难 / Hard | 综合多轮线索，更认真地权衡谁一起上车、谁支持哪支队伍。Uses more evidence across rounds and weighs combinations more consistently. |
 | 专家 / Expert | 枚举人数允许的阵营分配，估算公开结果在不同出牌策略下出现的概率，比较候选队伍。Scores plausible faction assignments and weighs the risk of candidate teams under alternative sabotage patterns. |
 
-性格可以随机分配或手动设置。理性、激进、谨慎、社交、善变影响风险偏好、发言和选择波动，与阵营独立。梅林知道的人、派西维尔看到的候选人、莫德雷德与奥伯伦的可见性，以及仙女查验内容，都继承对应真人座位的规则。人机会根据可见的发言和公开记录推断身份，也会猜错。
+性格可以随机分配或手动设置。理性、激进、谨慎、社交、沉默、善变影响发言和决策，并与阵营独立。V3 的定制认人规则同时适用于真人与 AI。刺客、莫甘娜、莫德雷德和普通爪牙可以知道其他非奥伯伦坏人队友的具体角色。奥伯伦与其他坏人不能互认。梅林只看见除莫德雷德外坏人的阵营，包括奥伯伦。派西维尔看到相同标记的候选人；无莫甘娜时只看到梅林。普通忠臣没有额外开局信息。真实的仙女查验只供本次查验者使用。
 
-Personality is selected independently of role. Each decision receives one authorized seat view, including only that role's lawful clues, personal Lady results and visible conversation. Strategy produces a normal game action, which the server validates. Role play, risk estimates, and bilingual phrasing run locally on the server without an LLM key or per-token charge. The discussion interpreter recognizes a limited set of Chinese and English cues such as expressed trust or objections. Free-form conversation and irony can be misunderstood.
+Under the V3 house rule, eligible Evil bots receive the exact character of each mutually recognized ally. Oberon is excluded in both directions. Merlin receives Evil loyalty only, Percival receives equally marked candidates, and an ordinary Loyal Servant receives no additional opening clues. The strategy gets the same seat-specific projection as its human counterpart, independently of difficulty. Online decisions run on the server, and solo decisions run on the player’s device. The game needs no LLM key. Its bilingual interpreter can compare a statement or a question with public ballots, proposals and Quest totals. Indirect references and irony may require clarification. [Question examples](dialogue.md)
+
 
 ## 网络、隐私及部署 / Transport, privacy and deployment
 

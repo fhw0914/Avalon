@@ -1,7 +1,7 @@
 name: Voice and AI acceptance
 on:
   push:
-    branches: [main, feature/voice-and-ai, feature/immersive-gameplay-v2]
+    branches: [main, feature/round-table-v3]
   workflow_run:
     workflows: ['Publish Pages and verify live game']
     branches: [gh-pages]

@@ -21,7 +21,8 @@ The rule-based interpreter recognizes Chinese and English seat numbers, includin
 
 - 每席使用公开的任务结果、初选和最终名单、已揭晓投票以及自己的可见发言记录。多人联机在服务端分别计算；单人练习在本机使用同样的规则。问题队列、先前表态、队伍调整和发言重复度从当前游戏的有限聊天记录重建。
 - Candidate arguments use actual team overlap, Fail counts, ballot changes, confirmed public statements and the current score pressure. Repeated arguments and repeated openings receive lower priority. A quiet seat may pass when it has no new evidence.
-- 每位角色仍以自己的合法视野做决策。公开的说法使用共享的表达方式，声音、性格和话术均不编码真实身份。对话不会把秘密身份列表作为文本送给生成器。
+- V3 定制规则将非奥伯伦坏人队友的具体角色提供给相互有权识别的真人和 AI。梅林只收到坏人阵营线索，派西维尔收到同样标记的候选人，普通忠臣和奥伯伦没有额外开局认人信息。难度只改变推断与决策。AI 的公开发言以可核对的组队、任务总数和已揭晓投票解释其判断，私有队友名单和查验结果不会自动复制到发言或记录中。
+- Under the V3 house rule, a non-Oberon Evil bot can reason about the exact characters identified in its own private view. For example, its estimate of who might be Merlin can allow for Merlin’s inability to see a known allied Mordred. Other seats receive their own role-specific clues. Speech voices and shared phrasing are independent of character. An inference voiced in discussion remains a player’s claim.
 - The interpreter handles a bounded set of table intents. Indirect addresses, irony, ambiguous references, difficult accents, or unsupported speech recognition can require a typed clarification. When the seat cannot identify a question, it asks for a proposal number or seat reference. The online game does not send discussions to an external large language model.
 
 ## 复现 / Verify

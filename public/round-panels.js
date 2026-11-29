@@ -1,4 +1,4 @@
-import {avatar, btn, count, esc, icon, option, person, playerName, tag} from './room-format.js';
+import {btn, count, esc, icon, option, person, playerName, tag} from './room-format.js';
 
 const canEditTeam = phase => ['initialTeam', 'finalTeam', 'propose'].includes(phase);
 const listPeople = (s, ids) => '<div class="rt-chips">' + ids.map(id => person(s,id)).join('') + '</div>';
@@ -21,15 +21,29 @@ const knownStyles={
   merlin:{icon:'eye',line:'merlinRow',title:'knownMerlin',style:'candidate'},
   none:{icon:'lock',line:'noneKnown',title:'knowledge',style:'neutral'}
 };
+const namedEvil = new Set(['assassin','morgana','mordred','minion']);
+
+function allyRole(v,id) {
+  const intel=v.private;
+  if(!namedEvil.has(intel.role)||!intel.known.includes(id))return null;
+  const role=intel.knownRoles?.[id];
+  return namedEvil.has(role)?role:null;
+}
+function privateSeats(v) {
+  return v.players.filter(p=>v.private.known.includes(p.id)).sort((a,b)=>a.seat-b.seat);
+}
+function roleLabel(s,role){
+  return '<small class="rt-ally-role" data-known-role="'+esc(role)+'">'+esc(s.t(role))+'</small>';
+}
 export function secretKnowledge(s) {
   const {v,t}=s, p=v.private, type=knownType(v), style=knownStyles[type]||knownStyles.none;
-  // Candidate rows use identical layout, icon, colour and public seat order.
-  const known=v.players.filter(seat=>p.known.includes(seat.id)).sort((a,b)=>a.seat-b.seat);
-  const rows=known.map(seat=>'<li data-known-seat="'+seat.seat+'"><strong class="rt-known-number">'+seat.seat+'</strong>'
-    +'<span><b>'+esc(seat.name)+'</b><small>'+esc(t(style.line))+'</small></span>'+icon(style.icon,19)+'</li>').join('');
-  let none='noneKnown';
-  if(p.role==='oberon')none='oberonIsolation';
-  else if(type==='evilAllies')none='noVisibleAllies';
+  // Candidate rows have identical labels and appear in public seat order.
+  const rows=privateSeats(v).map(seat=>{
+    const role=allyRole(v,seat.id);
+    return '<li data-known-seat="'+seat.seat+'" data-known-player="'+esc(seat.id)+'" tabindex="-1"><strong class="rt-known-number">'+seat.seat+'</strong>'
+      +'<span><b>'+esc(seat.name)+'</b>'+(role?roleLabel(s,role):'<small>'+esc(t(style.line))+'</small>')+'</span>'+icon(style.icon,19)+'</li>';
+  }).join('');
+  const none=p.role==='oberon'?'oberonIsolation':type==='evilAllies'?'noVisibleAllies':'noneKnown';
   return '<section class="rt-knowledge rt-known-panel '+style.style+'" data-known-type="'+esc(type)+'"><h4>'+icon('lock',16)+esc(t(style.title))+'</h4>'
     +(rows?'<ul>'+rows+'</ul>':'<p>'+esc(t(none))+'</p>')+'</section>'
     +'<section class="rt-role-goal"><h4>'+icon('flag',16)+esc(t('yourObjective'))+'</h4><p>'+esc(t(p.faction==='good'?'goodGoal':'evilGoal'))+'</p></section>';
@@ -39,9 +53,11 @@ export function privateClues(s) {
   if(!v.private.role||['lobby','ended'].includes(v.phase))return '';
   if(s.cluesHidden)return '<section class="rt-private-clues concealed" data-private-clues data-concealed="true"><span>'+icon('lock',16)+esc(t('hiddenClues'))+'</span>'+btn('toggleClues',t('showClues'),'eye')+'</section>';
   const type=knownType(v), style=knownStyles[type]||knownStyles.none;
-  const list=v.players.filter(p=>v.private.known.includes(p.id)).sort((a,b)=>a.seat-b.seat);
   const noIntel=v.private.role==='oberon'?'oberonIsolation':type==='evilAllies'?'noVisibleAllies':'noneKnown';
-  const chips=list.map(p=>'<span class="rt-knowledge-chip" data-clue-seat="'+p.seat+'"><b>'+p.seat+'</b><span>'+esc(p.name)+'</span>'+icon(style.icon,16)+'</span>').join('');
+  const chips=privateSeats(v).map(p=>{
+    const role=allyRole(v,p.id);
+    return '<span class="rt-knowledge-chip" data-clue-seat="'+p.seat+'"><b>'+p.seat+'</b><span>'+esc(p.name)+(role?roleLabel(s,role):'')+'</span>'+icon(style.icon,16)+'</span>';
+  }).join('');
   return '<section class="rt-private-clues '+style.style+'" data-private-clues data-known-type="'+esc(type)+'"><header><span class="rt-private">'+icon('lock',14)+esc(t('private'))+'</span>'
     +'<button type="button" class="rt-clue-toggle" data-room-action="toggleClues">'+icon('eye',15)+esc(t('hideClues'))+'</button></header><h2>'+esc(t(style.title))+'</h2>'
     +(chips?'<div class="rt-clue-chips">'+chips+'</div>':'<p>'+esc(t(noIntel))+'</p>')+'</section>';
@@ -49,36 +65,64 @@ export function privateClues(s) {
 function privateMark(s,p) {
   if(s.cluesHidden||s.v.phase==='lobby'||s.v.phase==='ended'||!s.v.private.known.includes(p.id))return '';
   const type=knownType(s.v), style=knownStyles[type]||knownStyles.none;
-  const text=s.t(style.line), symbol=(type==='merlinCandidates'?'?':icon(style.icon,13));
-  return '<i class="rt-secret-mark '+style.style+'" data-private-seat-mark="'+esc(type)+'" title="'+esc(text+' · '+s.t('private'))+'" aria-label="'+esc(text)+'">'+symbol+'</i>';
+  const label=s.t('seatClueFor',{name:playerName(s,p.id),clue:s.t(allyRole(s.v,p.id)||style.line)});
+  const symbol=type==='merlinCandidates'?'?':icon(style.icon,12);
+  return '<button type="button" class="rt-seat-intel '+style.style+'" data-private-seat="'+esc(p.id)+'" data-private-seat-mark="'+esc(type)+'" aria-label="'+esc(label)+'" title="'+esc(label)+'">'+symbol+'</button>';
+}
+function seatState(v,p) {
+  const classes=[];
+  if(p.id===v.me)classes.push('own');
+  if(p.id===v.leaderId)classes.push('leader');
+  if(p.id===v.discussion?.speakerId)classes.push('turn-current');
+  if(!p.online)classes.push('away');
+  if(v.team.includes(p.id)) {
+    classes.push('in-team');
+    classes.push(['propose','initialTeam','discussion','freeDiscussion'].includes(v.phase)?'initial-member':'final-member');
+  }else if(v.phase==='finalTeam'&&v.initialTeam?.includes(p.id))classes.push('initial-member');
+  return classes;
+}
+function publicStatus(s,p,states) {
+  const {v,t}=s;
+  const labels=[];
+  if(states.includes('own'))labels.push(t('you'));
+  if(p.isBot||p.botControlled)labels.push(t(p.isBot?'bot':'botControlled'));
+  if(states.includes('leader'))labels.push(t('leader'));
+  if(states.includes('initial-member'))labels.push(t('initialSquad'));
+  if(states.includes('final-member'))labels.push(t('finalSquad'));
+  if(states.includes('turn-current'))labels.push(t('currentSpeaker'));
+  if(states.includes('away'))labels.push(t('offline'));
+  if(p.id===v.ladyId)labels.push(t('ladyHolder'));
+  if(v.phase==='lobby')labels.push(t(p.ready?'ready':'notReady'));
+  return labels;
+}
+// A touch-readable copy of even a long nickname. All fields here are public.
+export function seatReadback(s,id) {
+  const p=s.v.players.find(player=>player.id===id);
+  if(!p)return null;
+  const states=seatState(s.v,p),labels=publicStatus(s,p,states);
+  const body='<div class="rt-seat-readback"><b>'+p.seat+'</b><div><strong>'+esc(p.name)+'</strong>'
+    +(labels.length?'<small>'+esc(labels.join(' · '))+'</small>':'')+'</div></div>'+btn('close',s.t('close'),'check','primary');
+  return [s.t('seatDetails'),body];
 }
 function seat(s,p,n,isEditable) {
-  const {v,t}=s, angle=2*Math.PI*(n-1)/v.settings.capacity-Math.PI/2;
-  const x=(50+38*Math.cos(angle)).toFixed(2), y=(50+36.5*Math.sin(angle)).toFixed(2);
-  const geometry=' data-seat-number="'+n+'" style="--x:'+x+'%;--y:'+y+'%"';
-  if(!p)return '<div class="rt-seat rt-seat-v2 empty"'+geometry+'><span class="rt-seat-number">'+n+'</span><span class="rt-empty-seat">'+esc(t('empty'))+'</span></div>';
-  const isLobby=v.phase==='lobby', team=v.team.includes(p.id), leader=p.id===v.leaderId, own=p.id===v.me;
-  const current=p.id===v.discussion?.speakerId;
-  const tagName=isEditable?'button':'div';
-  const tokens=[];
-  if(leader)tokens.push('<span class="rt-seat-role">'+icon('crown',13)+esc(t('leader'))+'</span>');
-  else if(isLobby&&p.id===v.hostId)tokens.push('<span class="rt-seat-role">'+icon('crown',13)+esc(t('host'))+'</span>');
-  if(team)tokens.push('<span class="rt-seat-role member">'+icon('shield',12)+esc(t('onTeam'))+'</span>');
-  if(v.ladyId===p.id)tokens.push('<span class="rt-seat-role">'+icon('water',12)+esc(t('ladyAbbr'))+'</span>');
-  const personType=p.isBot?'bot':p.botControlled?'botControlled':'humanSeat';
-  const secondary=isLobby?t(p.ready?'ready':'notReady'):v.phase==='reveal'&&p.confirmed?t('confirmed'):v.phase==='vote'&&p.voted?t('voted'):'';
-  const online=t(p.online?'online':'offline');
-  const micHint=p.isBot?t('aiPreferences'):t(v.voice?.channel==='off'?'micPhaseOff':'micUnknown');
-  const name=playerName(s,p.id), labels=[name,t(personType),online,secondary,team?t('member'):'',leader?t('leader'):'',current?t('currentSpeaker'):''].filter(Boolean);
-  return '<'+tagName+(isEditable?' type="button" aria-pressed="'+team+'" '+(s.busy?' disabled':''):'')+
-    ' class="rt-seat rt-seat-v2 occupied '+(team?'in-team ':'')+(leader?'leader ':'')+(own?'own ':'')+(current?'turn-current ':'')+(!p.online?'away':'')+'" data-seat-id="'+esc(p.id)+'"'+geometry+' aria-label="'+esc(labels.join(' · '))+'" title="'+esc(labels.join(' · '))+'">'
-    +'<span class="rt-seat-top"><span class="rt-seat-number">'+n+'</span><span class="rt-avatar-wrap">'+avatar(s,p)+privateMark(s,p)+'</span>'
-    +'<small class="'+(p.isBot?'rt-bot-badge':'rt-human-badge')+'">'+esc(t(personType))+'</small></span>'
-    +'<strong class="rt-seat-name">'+esc(p.name)+(own?'<small> · '+esc(t('you'))+'</small>':'')+'</strong>'
-    +'<span class="rt-seat-meta"><i class="rt-online '+(p.online?'is-online':'')+'"></i>'+esc(online)+(secondary?' · '+esc(secondary):'')+'</span>'
-    +'<span class="rt-seat-role-line">'+tokens.join('')+'</span>'
-    +(p.isBot?'<span class="rt-seat-speaking-ai" data-seat-ai-label>'+esc(t('speaking'))+'</span>':'<span class="rt-seat-mic" data-seat-mic title="'+esc(micHint)+'">'+esc(micHint)+'</span>')
-    +'</'+tagName+'>';
+  const {v,t}=s,angle=(n-1)*2*Math.PI/v.settings.capacity-Math.PI/2;
+  const geometry=' style="--cos:'+Math.cos(angle).toFixed(6)+';--sin:'+Math.sin(angle).toFixed(6)+'"';
+  const states=p?seatState(v,p):[], classes=states.join(' ');
+  const name=p?playerName(s,p.id):t('seatOpen',{n});
+  const label=p?[name,...publicStatus(s,p,states)].join(' · '):name;
+  const draft=!!p&&isEditable;
+  const pressed=draft?' aria-pressed="'+v.team.includes(p.id)+'"'+(s.busy?' disabled':''):'';
+  const plaqueTag=draft?'button':'span';
+  const plaque='<'+plaqueTag+(draft?' type="button" data-plaque-player="'+esc(p.id)+'" aria-label="'+esc(label)+'"'+pressed:' aria-hidden="true"')
+    +' class="rt-seat-plaque rt-seat-number '+classes+'" data-plaque-seat="'+n+'"'+geometry+'>'
+    +'<span>'+n+'</span>'+(states.includes('leader')?'<i class="rt-plaque-crown">'+icon('crown',14)+'</i>':'')
+    +(states.includes('final-member')?'<i class="rt-plaque-shield">'+icon('shield',11)+'</i>':'')+'</'+plaqueTag+'>';
+  if(!p)return plaque+'<div class="rt-seat empty" data-seat-number="'+n+'"'+geometry+'><span class="rt-empty-name">'+esc(t('empty'))+'</span></div>';
+  const action=draft?'data-draft-seat':'data-public-seat';
+  const nick='<button type="button" class="rt-name-target" '+action+'="'+esc(p.id)+'"'+pressed+' aria-label="'+esc(label)+'" title="'+esc(label)+'"><strong class="rt-seat-name">'+esc(p.name)+'</strong>'
+    +(p.isBot||p.botControlled?'<small class="rt-bot-badge" aria-hidden="true">AI</small>':'')+'</button>';
+  return plaque+'<div class="rt-seat occupied '+classes+'" data-seat-id="'+esc(p.id)+'" data-seat-number="'+n+'"'+geometry+'>'
+    +nick+privateMark(s,p)+(p.online?'':'<span class="rt-disconnected" role="img" aria-label="'+esc(t('offline'))+'" title="'+esc(t('offline'))+'">!</span>')+'</div>';
 }
 export function numberedTable(s) {
   const {v,t}=s, n=v.settings.capacity, lobby=v.phase==='lobby';
@@ -91,7 +135,7 @@ export function numberedTable(s) {
     +(v.players.length>1?btn('shuffleSeats',t('shuffleSeats'),'star'):'')+'</div>':'';
   const last=v.history.length?'<button type="button" class="rt-text-btn" data-open-vote="'+(v.history.length-1)+'">'+icon('chatHistory',15)+esc(t('lastBallot'))+'</button>':'';
   return '<section class="rt-table-panel rt-panel"><div class="rt-table-heading"><div class="rt-panel-title">'+icon('swords',21)+'<h2>'+esc(t('roundTable'))+'</h2></div><span class="rt-table-caption">'+esc(caption)+'</span></div>'
-    +'<div class="rt-table rt-numbered-table" data-seats="'+n+'"><div class="rt-table-disc" aria-hidden="true"><div class="rt-table-filigree"></div><div class="rt-round-seal">'+icon(lobby?'swords':v.phase==='ended'?'cup':'shield',40)+'</div></div>'
+    +'<div class="rt-table rt-round-board" data-seats="'+n+'"><div class="rt-table-disc" aria-hidden="true"><div class="rt-table-filigree"></div><div class="rt-round-seal">'+icon(lobby?'swords':v.phase==='ended'?'cup':'shield',40)+'</div></div>'
     +seats+'</div>'+veto+'<div class="rt-board-foot">'+(v.ladyId?'<span class="rt-lady-label">'+icon('water',14)+esc(t('ladyHolder'))+' · '+esc(playerName(s,v.ladyId))+'</span>':'')+last+'</div>'+actions+'</section>';
 }
 

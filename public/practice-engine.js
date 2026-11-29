@@ -108,6 +108,7 @@ const QUEST_SIZES = {
 const EVIL_COUNTS = {5: 2, 6: 2, 7: 3, 8: 3, 9: 3, 10: 4};
 const OPTIONAL = ['percival', 'morgana', 'mordred', 'oberon'];
 const GOOD = ['merlin', 'percival', 'loyal'];
+const MUTUALLY_VISIBLE_EVIL = new Set(['assassin','morgana','mordred','minion']);
 const DIFFICULTIES = ['easy','normal','hard','expert'];
 const PERSONALITIES = ['analytical','aggressive','cautious','sociable','quiet','unpredictable'];
 const BOT_NAMES = ['Aldric','Rowan','Isolde','Tamsin','Carys','Bedwyr','Arden','Elian','Bran','Nimue',
@@ -725,17 +726,23 @@ function applyAction(room, id, action, now = Date.now(), controller = 'human') {
 function knowledge(room, id) {
   const role = room.roles[id];
   if (!role) return [];
-  return room.players.filter(p => {
+  const roster = room.finalSeats ?? room.players;
+  return roster.filter(p => {
     if (p.id === id) return false;
     const other = room.roles[p.id];
     if (role === 'merlin') return faction(other) === 'evil' && other !== 'mordred';
     if (role === 'percival') return other === 'merlin' || other === 'morgana';
-    return faction(role) === 'evil' && role !== 'oberon' && faction(other) === 'evil' && other !== 'oberon';
+    return MUTUALLY_VISIBLE_EVIL.has(role) && MUTUALLY_VISIBLE_EVIL.has(other);
   }).map(p => p.id);
 }
 function viewRoom(room, id, now = Date.now()) {
-  activePlayer(room, id);
+  const viewer = activePlayer(room,id);
   const role = room.roles[id] ?? null;
+  const known = knowledge(room,id);
+  // V3 house rule. Only cards already visible to this Evil seat get an exact label.
+  // Derive the map at read time so reconnects and older saved games need no migration.
+  const knowsAllies = MUTUALLY_VISIBLE_EVIL.has(role);
+  const knownRoles = knowsAllies ? Object.fromEntries(known.map(ally=>[ally,room.roles[ally]])) : {};
   const roster = room.finalSeats ?? room.players;
   const players = roster.map((seat, i) => {
     const p = room.players.find(current => current.id === seat.id);
@@ -762,9 +769,9 @@ function viewRoom(room, id, now = Date.now()) {
         channel:room.playbackGate.channel,needsAck:room.playbackGate.pending.includes(id)} : null,
     team:room.team, rejections:room.rejections, history:room.history, results:room.results,
     submissions:Object.keys(room.cards).length, ladyId:room.ladyId, ladyUsed:room.ladyUsed,
-    private:{role, playbackEnabled:!!activePlayer(room,id).playbackEnabled,
+    private:{role,known,knownRoles,playbackEnabled:!!viewer.playbackEnabled,
       knownType:role==='merlin'?'visibleEvil':role==='percival'?(getDeck(room.settings).includes('morgana')?'merlinCandidates':'merlin'):
-        role && faction(role)==='evil' && role!=='oberon'?'evilAllies':'none',faction:role ? faction(role) : null, known:knowledge(room, id),
+        knowsAllies?'evilAllies':'none',faction:role ? faction(role) : null,
       inspections:room.inspections[id] ?? [], submitted:has(room.cards, id),
       voted:has(room.votes, id), assassinTargets},
     chat, startedAt:room.startedAt, endedAt:room.endedAt,
@@ -1229,6 +1236,12 @@ function inference(v,o) {
   const red=EVIL.has(role), redCount=v.deck.filter(r=>EVIL.has(r)).length;
   const hasMordred=v.deck.includes('mordred'), hasOberon=v.deck.includes('oberon'), hasMorgana=v.deck.includes('morgana');
   const known=maskOf(v.private.known,index);
+  // Exact allied cards come only from this seat's private projection. A missing
+  // map in a saved pre-V3 observation retains the original uncertainty.
+  const namedAllies = red && role!=='oberon' ? (v.private.knownRoles ?? {}) : {};
+  const morganaSeat = v.private.known.find(id=>namedAllies[id]==='morgana');
+  const mordredSeat = v.private.known.find(id=>namedAllies[id]==='mordred');
+  const mordredSightMask = role==='mordred' ? mine : mordredSeat ? 1<<index.get(mordredSeat) : 0;
   let mustEvil = red ? mine : 0, mustGood = red ? 0 : mine;
   if (role==='merlin' || (red && role!=='oberon')) mustEvil |= known;
   for(const result of v.private.inspections){
@@ -1275,11 +1288,14 @@ function inference(v,o) {
     if(!feasible) continue;
     const perceptive=Array(n).fill(0);
     for(const poll of polls){
-      const dirty=count[mask&poll.team], danger=dirty/count[poll.team];
+      const dirty=count[mask&poll.team];
+      // A perceptive Merlin can still endorse a team that includes an invisible Mordred.
+      const visibleDanger=count[mask & ~mordredSightMask & poll.team]/count[poll.team];
+      const danger=dirty/count[poll.team];
       for(let i=0;i<n;i++){
         const bit=1<<i, yes=!!(poll.yes&bit), seated=!!(poll.team&bit), evil=!!(mask&bit);
-        const attentive=(yes ? 1 : -1) * (0.40-danger) - (seated && yes ? 0.06 : 0);
-        perceptive[i]+=attentive+(poll.leader===i ? (0.4-danger)*.7 : 0);
+        const attentive=(yes ? 1 : -1) * (0.40-visibleDanger) - (seated && yes ? 0.06 : 0);
+        perceptive[i]+=attentive+(poll.leader===i ? (0.4-visibleDanger)*.7 : 0);
         if(o.worldSearch){
           // Downweight voting relative to card counts; bluffing, self-selection and bandwagons matter.
           const expected=clamp(.54+(seated?.17:0)+(poll.leader===i?.09:0)+(evil?(dirty?.055:-.075):-.035*dirty),.18,.88);
@@ -1297,6 +1313,8 @@ function inference(v,o) {
         merlin[i]=Math.exp(clamp(perceptive[i]*o.vote*1.55 + claim + Math.min(2,info[i].evilSuggestions)*o.speech*.45 + (info[i].positive*.06-info[i].contradictions*.12)*o.speech, -3,3));
       }
       if(hasMorgana && evil && !(hiddenSpecial&bit) &&
+          (!morganaSeat || ids[i]===morganaSeat) &&
+          (!namedAllies[ids[i]] || namedAllies[ids[i]]==='morgana') &&
           (role==='morgana'?i===self:i!==self) && (role!=='percival' || (known&bit))){
         morgana[i]=Math.exp(clamp(perceptive[i]*o.vote*.65+info[i].positive*.08*o.speech,-2,2));
       }

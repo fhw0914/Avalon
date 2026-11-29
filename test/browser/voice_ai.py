@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright, expect
+from round_checks import records_tab, close_drawer
 from table import control, enter, perform
 
 HERE = Path(__file__).resolve().parent
@@ -368,6 +369,7 @@ async def denied_game(browser,url):
     assert await host.page.evaluate("navigator.permissions.query({name:'microphone'}).then(v=>v.state)")=='denied'
     # Local permission failure must leave the in-room game and normal chat usable.
     await expect(voice_btn(host,'mic')).to_have_attribute('aria-pressed','false')
+    await records_tab(host.page,'chat')
     await host.page.locator('[data-room-input="chat"]').fill('Typing with my microphone disabled.')
     await perform(host.page,'send','chat')
     await perform(host.page,'ready')
