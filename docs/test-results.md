@@ -16,6 +16,8 @@ Node.js 24 的 61 项规则、策略、Web Speech 客户端和 SQLite 集成测�
 
 独立 Chromium 进程使用 48 kHz 单声道测试麦克风。已验证音频经过顺序发言交接、恢复自由发言、任务与查验静音、刺杀专属频道及终局重新开放。十人测试分别读取每个接收座位的 RTP 包数、解码后波形和对端特有的音调；某些浏览器没有提供累计音频能量统计。[阶段验证 / Phase verification](https://github.com/fhw0914/Avalon/actions/runs/46249627599)
 
+十人语音实测使用十个独立 Chromium 进程和十个不同音调的原生单声道 WAV 测试输入。每个座位收到其余九人的音调，90 条单向路径都测得 RTP 包和解码后的有效波形。关麦与恢复、扬声器静音、单人音量、单人静音、手机视口刷新后重连也已通过。测试运行在云端，未覆盖十部实体手机或跨运营商 NAT。[十席逐路音频实测 / Per-peer media run](https://github.com/fhw0914/Avalon/actions/runs/46249852599/job/141305383019)
+
 [浏览器运行记录 / Browser runs](https://github.com/fhw0914/Avalon/actions/workflows/voice-ai.yml) · [复现测试 / Test code](../test/browser/voice_ai.py)
 
 ## 首版基线 / Original release checks

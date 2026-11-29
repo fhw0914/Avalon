@@ -171,7 +171,7 @@ async def mixed(browser,url,n,h):
     assert len(set(x['id'] for x in v['players'])-human_ids)==n-h
     match_start=time.monotonic()
     await start_game(players)
-    phases=set(); types=set(); chatter=False
+    phases=set(); chatter=False
     deadline=time.monotonic()+220
     while time.monotonic()<deadline:
         views=await asyncio.gather(*(p.state() for p in players))
@@ -194,6 +194,11 @@ async def mixed(browser,url,n,h):
             try:
                 if phase=='reveal' and not me['confirmed']: await p.act('confirm',state)
                 elif phase=='propose' and p.pid==state['leaderId']:
+                    # A real human normally gives the table time to speak.
+                    # Drive the real scheduler via state reads; do not rush the
+                    # first proposal past every bot's configured thinking delay.
+                    if not chatter:
+                        continue
                     q=state['quest'];size=state['questSizes'][q-1]
                     team=[player['id'] for player in state['players']][:size]
                     await p.act('propose',state,quest=q,team=team)
