@@ -1,0 +1,16 @@
+name: Run production voice verification
+on:
+  push:
+    branches: [qa/voice-ai-production]
+permissions: {}
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Verify the deployed Pages game with the main branch acceptance suite
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: gh workflow run voice-ai.yml --repo "$REPOSITORY" --ref main -f target=live-pages
