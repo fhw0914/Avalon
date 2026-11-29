@@ -6,13 +6,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { crc32, deflateRawSync } from 'node:zlib';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const files = ['.env.example', '.github/workflows/browser.yml', '.github/workflows/pages.yml', '.github/workflows/publish.yml',
+const files = ['.env.example',
   '.gitignore', '.openai/hosting.json', 'CONTRACT.md', 'LICENSE', 'README.en.md',
   'README.md', 'package.json', 'wrangler.example.jsonc'];
 const allowed = {
-  docs: ['.md', '.png', '.webp'], drizzle: ['.sql', '.json'],
+  '.github/workflows': ['.yml', '.yaml'], docs: ['.md', '.png', '.webp', '.csv'], drizzle: ['.sql', '.json'],
   public: ['.html', '.js', '.css', '.svg', '.webp', '.png', '.jpg', '.woff2', '.woff', '.ttf', '.ico', '.pdf', '.docx'],
-  scripts: ['.mjs'], server: ['.mjs'], test: ['.mjs', '.js', '.html', '.py', '.md'],
+  scripts: ['.mjs'], server: ['.mjs'], test: ['.mjs', '.js', '.html', '.py', '.md', '.json'],
 };
 const omitDirs = new Set(['node_modules', '__pycache__', 'dist', 'outputs', 'test-results', 'playwright-report']);
 

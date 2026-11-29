@@ -1,0 +1,440 @@
+"""Mixed bot games and real WebRTC media on separate synthetic Chromium clients."""
+import argparse
+import asyncio
+import json
+import math
+import os
+import struct
+import tempfile
+import wave
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from playwright.async_api import async_playwright, expect
+from table import control, enter, perform
+
+HERE = Path(__file__).resolve().parent
+LEVELS = ['easy', 'normal', 'hard', 'expert']
+
+
+class Client:
+    def __init__(self, page, ctx, index, session, api):
+        self.page, self.ctx, self.index = page, ctx, index
+        self.api=api.rstrip('/')
+        self.pid, self.code = session['playerId'], session['code']
+        self.auth = {'Authorization': 'Bearer ' + session['token']}
+
+    async def state(self):
+        response = await self.ctx.request.get(f'{self.api}/api/rooms/{self.code}/state', headers=self.auth)
+        assert response.ok, f'State request returned {response.status}'
+        return (await response.json())['state']
+
+    async def act(self, kind, view=None, **data):
+        if view:
+            data['phaseId'] = view['phaseId']
+        response = await self.ctx.request.post(f'{self.api}/api/rooms/{self.code}/action',
+            headers=self.auth, data={'requestId': uuid.uuid4().hex, 'action': {'type':kind, **data}})
+        packet = await response.json()
+        assert response.ok, f'{kind} returned HTTP {response.status} {packet.get("error")}'
+        return packet['state']
+
+
+async def eventual(name, predicate, timeout=65, interval=.6):
+    deadline=time.monotonic()+timeout
+    last=None
+    while time.monotonic()<deadline:
+        last=await predicate()
+        if last: return last
+        await asyncio.sleep(interval)
+    raise AssertionError(f'Timed out: {name}')
+
+
+async def setup_client(browser, url, idx, code=None, denied=False, frequency=None):
+    native=isinstance(browser,NativeDevices)
+    probe_mode=('native-only' if native and browser.native_only else 'transport') if native else 'normal'
+    if native:
+        browser=await browser.browser_for(idx)
+    ctx=await browser.new_context(base_url=url, permissions=[] if denied else ['microphone'],
+        viewport={'width':393 if idx==1 else 1230,'height':860}, is_mobile=idx==1, has_touch=idx==1)
+    if denied:
+        parsed=urlsplit(url)
+        await ctx.grant_permissions([],origin=parsed.scheme+'://'+parsed.netloc)
+    probe=(HERE/'voice-probe.js').read_text().replace('__QA_MODE__',json.dumps(probe_mode)).replace('__QA_FREQUENCY__',str(360+135*idx))
+    await ctx.add_init_script(probe)
+    page=await ctx.new_page()
+    page.set_default_timeout(45_000)
+    membership,_=await enter(page,url,f'Test Seat {idx+1}',code)
+    api=await page.evaluate('window.AVALON_API || location.origin')
+    return Client(page,ctx,idx,membership,api)
+
+
+def voice_btn(client, button):
+    return client.page.locator(f'[data-voice-action="{button}"]:visible').first
+
+
+async def room(browser,url,n,humans,**settings):
+    host=await setup_client(browser,url,0)
+    await host.act('settings',settings={'capacity':n,**settings})
+    guests=await asyncio.gather(*(setup_client(browser,url,i,host.code) for i in range(1,humans)))
+    return [host,*guests]
+
+
+async def release_test_room(clients):
+    """Remove only the synthetic seats created by this successful test."""
+    host=clients[0]
+    state=await host.state()
+    if state['phase']=='ended':state=await host.act('rematch',state)
+    if state['phase']!='lobby':
+        raise AssertionError(f"Expected a finished or waiting test room, got {state['phase']}")
+    if state['settings'].get('botCount',0):
+        await host.act('settings',settings={'botCount':0})
+    for client in reversed(clients):
+        await client.act('leave')
+    print('Released synthetic seats and test room.',flush=True)
+
+
+async def start_game(clients):
+    await asyncio.gather(*(p.act('ready',ready=True) for p in clients))
+    host=clients[0]
+    return await host.act('start',await host.state())
+
+
+async def reveal(clients):
+    views=await asyncio.gather(*(p.state() for p in clients))
+    roles={p.pid:v['private']['role'] for p,v in zip(clients,views)}
+    await asyncio.gather(*(p.act('confirm',v) for p,v in zip(clients,views)))
+    return roles
+
+
+async def approve(clients):
+    views=await asyncio.gather(*(p.state() for p in clients))
+    await asyncio.gather(*(p.act('vote',v,approve=True) for p,v in zip(clients,views)))
+
+
+async def all_success(clients):
+    v=await clients[0].state()
+    await asyncio.gather(*(p.act('mission',v,success=True) for p in clients if p.pid in v['team']))
+
+
+async def propose(clients):
+    v=await clients[0].state()
+    leader=next(p for p in clients if p.pid==v['leaderId'])
+    team=[p.pid for p in clients[:v['questSizes'][v['quest']-1]]]
+    await leader.act('propose',v,quest=v['quest'],team=team)
+
+
+async def join_voice(p):
+    await voice_btn(p,'join').click()
+    await voice_btn(p,'mic').click()
+    try:
+        await expect(voice_btn(p,'mic')).to_have_attribute('aria-pressed','true',timeout=12_000)
+    except AssertionError:
+        raise AssertionError('Microphone startup: '+str(await p.page.evaluate('() => __qaAudio.stats()'))) from None
+
+
+async def read_tones(clients):
+    return await asyncio.gather(*(p.page.evaluate('() => __qaAudio.probe()') for p in clients))
+
+
+async def tones_match(clients, active, timeout=90):
+    active=set(active)
+    last={}
+    async def check():
+        alltones=await read_tones(clients)
+        mismatches={}
+        for p,tones in zip(clients,alltones):
+            for remote in clients:
+                if remote==p:continue
+                actual=tones.get(remote.pid,0)
+                target=360+remote.index*135
+                if remote.pid in active:
+                    if abs(actual-target)>45:mismatches[(p.index,remote.index)]=actual
+                elif actual and abs(actual-target)<=45:mismatches[(p.index,remote.index)]=actual
+        last.clear();last.update(mismatches)
+        return not mismatches
+    try: await eventual('identifiable remote audio tones',check,timeout)
+    except AssertionError:
+        summary=await asyncio.gather(*(p.page.evaluate('() => __qaAudio.stats()') for p in clients))
+        raise AssertionError(f'Received tone mismatch, first offending seat pairs {list(last.items())[:12]}, RTP={summary}') from None
+
+
+async def mixed(browser,url,n,h):
+    players=await room(browser,url,n,h,botSpeed='fast',botDifficulty='normal',voiceEnabled=False,takeover=False,botSpeech='text')
+    host=players[0]
+    # Exercise actual host UI to fill the remaining seats and start with all humans ready.
+    await perform(host.page,'fillBots','settings')
+    v=await host.state()
+    human_ids={p.pid for p in players}
+    assert len(v['players'])==n
+    assert len(set(x['id'] for x in v['players'])-human_ids)==n-h
+    match_start=time.monotonic()
+    await start_game(players)
+    phases=set(); chatter=False
+    deadline=time.monotonic()+220
+    while time.monotonic()<deadline:
+        views=await asyncio.gather(*(p.state() for p in players))
+        phase=views[0]['phase'];phases.add(phase)
+        for msg in views[0].get('chat',[]):
+            if msg.get('playerId') and msg['playerId'] not in human_ids:
+                chatter=True
+        if phase=='ended':
+            assert len(views[0]['revealed'])==n
+            assert chatter, 'No bot discussion message'
+            assert {'reveal','propose','vote'}<=phases
+            elapsed=time.monotonic()-match_start
+            await release_test_room(players)
+            print(f'PASS mixed {h}+{n-h}: winner={views[0]["winner"]}, ending={views[0]["ending"]}, phases={sorted(phases)}, elapsed_s={elapsed:.2f}',flush=True)
+            return
+        for p,state in zip(players,views):
+            phase=state['phase'];mine=state['private']
+            me=next(x for x in state['players'] if x['id']==p.pid)
+            # Another authenticated player can advance the phase in parallel.
+            try:
+                if phase=='reveal' and not me['confirmed']: await p.act('confirm',state)
+                elif phase=='propose' and p.pid==state['leaderId']:
+                    # A real human normally gives the table time to speak.
+                    # Drive the real scheduler via state reads; do not rush the
+                    # first proposal past every bot's configured thinking delay.
+                    if not chatter:
+                        continue
+                    q=state['quest'];size=state['questSizes'][q-1]
+                    team=[player['id'] for player in state['players']][:size]
+                    await p.act('propose',state,quest=q,team=team)
+                elif phase=='vote' and not mine['voted']:await p.act('vote',state,approve=True)
+                elif phase=='mission' and p.pid in state['team'] and not mine['submitted']:await p.act('mission',state,success=True)
+                elif phase=='lady' and state['ladyId']==p.pid:
+                    target=next(x['id'] for x in state['players'] if x['id']!=p.pid and x['id'] not in state['ladyUsed'])
+                    await p.act('inspect',state,target=target)
+                elif phase=='assassinate' and mine['role']=='assassin':await p.act('assassinate',state,target=mine['assassinTargets'][0])
+            except AssertionError as err:
+                if not ('STALE_PHASE' in str(err) or 'WRONG_PHASE' in str(err)):raise
+        await asyncio.sleep(.19)
+    raise AssertionError(f'Mixed game stalled in {phase}: observed {sorted(phases)}')
+
+
+async def ten_voice(browser,url):
+    clients=await room(browser,url,10,10,voiceEnabled=True,voiceMode='free',voiceDuringVote=False)
+    await asyncio.gather(*(join_voice(p) for p in clients))
+    all_ids={p.pid for p in clients}
+    await tones_match(clients,all_ids,180)
+    metrics=await asyncio.gather(*(p.page.evaluate('() => __qaAudio.stats()') for p in clients))
+    assert all(m['receivers']>=9 and m['packets']>0 and m['decodedAudible']==9 and m['minDecodedRms']>.0003 for m in metrics),metrics
+    await expect(clients[0].page.locator('[data-seat-id="'+clients[1].pid+'"].voice-speaking')).to_be_visible()
+    print('PASS ten human profiles, 90 directed incoming tones matched; RTP:',json.dumps(metrics),flush=True)
+    host,gwen=clients[:2]
+    # Check that the audible input truly disappears when the sender mutes.
+    await voice_btn(gwen,'mic').click()
+    await tones_match(clients,all_ids-{gwen.pid})
+    await voice_btn(gwen,'mic').click()
+    await tones_match(clients,all_ids)
+    speaker_audio=host.page.locator(f'audio[data-voice-audio="{gwen.pid}"]')
+    await voice_btn(host,'speaker').click()
+    await listener_gain(host,gwen,0)
+    await voice_btn(host,'speaker').click()
+    await listener_gain(host,gwen,1)
+    await voice_btn(host,'settings').click()
+    slider=host.page.locator(f'[data-voice-volume="{gwen.pid}"]')
+    await slider.evaluate("""el => {el.value=Number(el.max)*.4;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));}""")
+    await listener_gain(host,gwen,.4)
+    peer_mute=host.page.locator(f'[data-voice-mute="{gwen.pid}"]')
+    await peer_mute.click()
+    await listener_gain(host,gwen,0)
+    await peer_mute.click()
+    assert await gwen.page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+    # Reload a mobile-width participant and verify actual bidirectional media resumes.
+    await gwen.page.reload()
+    await join_voice(gwen)
+    await tones_match(clients,all_ids,120)
+    await release_test_room(clients)
+    print('PASS microphone mute/restore, speaker, listener gain/mute and mobile refresh/reconnection',flush=True)
+
+async def listener_gain(listener, remote, expected):
+    await listener.page.wait_for_function(
+        """([id,val]) => {const gain=__qaAudio.gainFor(id); return gain!==null && Math.abs(gain-val)<0.015;}""",
+        arg=[remote.pid,expected], timeout=25_000)
+
+
+async def enable_live(clients, phase, current=None):
+    for person in clients:
+        await expect(person.page.locator('.rt-shell')).to_have_attribute('data-room-phase',phase)
+        if current:
+            await expect(person.page.locator(f'[data-seat-id="{current}"].voice-current-turn')).to_be_attached()
+        mic=voice_btn(person,'mic')
+        await expect(mic).to_be_enabled(timeout=45_000)
+        if await mic.get_attribute('aria-pressed')!='true':
+            await mic.click()
+        await expect(mic).to_have_attribute('aria-pressed','true',timeout=20_000)
+
+
+async def phase_voice(browser,url):
+    clients=await room(browser,url,5,5,lady=True,voiceEnabled=True,voiceMode='sequential',voiceTurnSeconds=180,voiceDuringVote=False)
+    all_ids={p.pid for p in clients}
+    await asyncio.gather(*(join_voice(p) for p in clients))
+    await tones_match(clients,all_ids)
+    await start_game(clients)
+    await wait_channels(clients,'off')
+    await tones_match(clients,set())
+    roles=await reveal(clients)
+    v=await clients[0].state()
+    speaker=next(p for p in clients if p.pid==v['voice']['speakerId'])
+    await enable_live([speaker],'propose',speaker.pid)
+    await tones_match(clients,{speaker.pid},90)
+    await voice_btn(speaker,'endTurn').click()
+    next_id=(await clients[0].state())['voice']['speakerId']
+    if next_id==speaker.pid:
+        async def moved():
+            info=await clients[0].state();return info['voice']['speakerId'] if info['voice']['speakerId']!=speaker.pid else False
+        next_id=await eventual('speaker handoff',moved)
+    await enable_live([next(p for p in clients if p.pid==next_id)],'propose',next_id)
+    await tones_match(clients,{next_id},90)
+    # Finish the speaking roster early using each player's own legal action.
+    async def clear_turns():
+        for _ in range(len(clients)+1):
+            state=await clients[0].state()
+            active=state['voice']['speakerId']
+            if not active:return
+            person=next(c for c in clients if c.pid==active)
+            own=await person.state()
+            await person.act('endVoiceTurn',own,epoch=own['voice']['epoch'])
+        raise AssertionError('Sequential roster did not finish')
+    for i in range(3):
+        await clear_turns()
+        if i==0:
+            for p in clients:
+                await expect(p.page.locator('.voice-current-turn')).to_have_count(0)
+            await enable_live(clients,'propose')
+            await tones_match(clients,all_ids)
+        await propose(clients)
+        if i==0:
+            await wait_channels(clients,'off')
+            await tones_match(clients,set())
+        await approve(clients)
+        if i==0:
+            await wait_channels(clients,'off')
+            await tones_match(clients,set())
+        await all_success(clients)
+        v=await clients[0].state()
+        if v['phase']=='lady':
+            await wait_channels(clients,'off')
+            await tones_match(clients,set())
+            holder=next(p for p in clients if p.pid==v['ladyId'])
+            target=next(p.pid for p in clients if p!=holder and p.pid not in v['ladyUsed'])
+            await holder.act('inspect',v,target=target)
+    evils=[p for p in clients if roles[p.pid] in ('assassin','minion')]
+    goods=[p for p in clients if p not in evils]
+    await wait_channels(evils,'evil')
+    await wait_channels(goods,'off')
+    await enable_live(evils,'assassinate')
+    await tones_match(evils,{p.pid for p in evils})
+    async def good_isolated():
+        seen=await read_tones(goods)
+        return all(not any(t and abs(t-360-e.index*135)<=45 for t in row.values() for e in evils) for row in seen)
+    assert await good_isolated()
+    killer=next(p for p in clients if roles[p.pid]=='assassin')
+    await killer.act('assassinate',await killer.state(),target=next(p.pid for p in goods if roles[p.pid]=='merlin'))
+    await wait_channels(clients,'public')
+    await enable_live(clients,'ended')
+    await tones_match(clients,all_ids)
+    await release_test_room(clients)
+    print('PASS sequential handoff, concurrent free restoration, reveal/vote/mission/Lady silence, Evil-only assassination and public ending',flush=True)
+
+
+async def wait_channels(clients,channel):
+    for p in clients:
+        async def selected(client=p):
+            state=await client.state()
+            return state['voice']['channel']==channel
+        await eventual('authoritative voice channel '+channel,selected)
+    # Let the UI receive the updated epoch before drawing conclusions about silent streams.
+    if channel=='off':
+        for p in clients:
+            await expect(p.page.locator('.voice-panel')).to_have_attribute('data-can-send','false')
+
+
+async def denied_game(browser,url):
+    host=await setup_client(browser,url,0,denied=True)
+    await voice_btn(host,'join').click()
+    await voice_btn(host,'mic').click()
+    assert await host.page.evaluate("navigator.permissions.query({name:'microphone'}).then(v=>v.state)")=='denied'
+    # Local permission failure must leave the in-room game and normal chat usable.
+    await expect(voice_btn(host,'mic')).to_have_attribute('aria-pressed','false')
+    await host.page.locator('[data-room-input="chat"]').fill('Typing with my microphone disabled.')
+    await perform(host.page,'send','chat')
+    await perform(host.page,'ready')
+    assert any(m.get('text')=='Typing with my microphone disabled.' for m in (await host.state())['chat'])
+    await release_test_room([host])
+    print('PASS microphone denial preserves chat and readiness',flush=True)
+
+
+def write_tone(path,frequency):
+    rate=48000
+    samples=bytearray()
+    for i in range(rate*2):
+        t=i/rate
+        envelope=.23+.62*(.5-.5*math.cos(2*math.pi*3*t))
+        sample=.65*math.sin(2*math.pi*frequency*t) + .08*math.sin(4*math.pi*frequency*t)
+        samples.extend(struct.pack('<h',round(envelope*sample*32767)))
+    with wave.open(str(path),'wb') as wav:
+        wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(rate);wav.writeframes(samples)
+
+
+BROWSER_FLAGS=['--use-fake-device-for-media-stream','--autoplay-policy=no-user-gesture-required',
+    '--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']
+
+
+class NativeDevices:
+    """Chromium fake WAV microphones are per-process. Give every human a dedicated native capture device."""
+    def __init__(self,chromium,temp,native_only=False):
+        self.chromium=chromium;self.temp=Path(temp);self.browsers=[];self.native_only=native_only
+    async def browser_for(self,index):
+        path=self.temp/f'seat-{index}.wav'
+        write_tone(path,360+135*index)
+        browser=await self.chromium.launch(channel='chromium',headless=not bool(os.getenv('DISPLAY')),args=[*BROWSER_FLAGS,'--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+str(path)])
+        self.browsers.append(browser)
+        return browser
+    async def close(self):
+        await asyncio.gather(*(browser.close() for browser in self.browsers))
+
+
+async def native_capture(browser,url):
+    host=await setup_client(browser,url,0)
+    await voice_btn(host,'join').click()
+    await voice_btn(host,'mic').click()
+    try: await expect(voice_btn(host,'mic')).to_have_attribute('aria-pressed','true',timeout=12_000)
+    except AssertionError:
+        stats=await host.page.evaluate('() => __qaAudio.stats()')
+        msg='NATIVE_CAPTURE_UNAVAILABLE: '+str(stats['capture'])
+        print(msg,flush=True)
+        if os.environ.get('GITHUB_STEP_SUMMARY'):
+            with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as output:output.write('### Native microphone capability\n'+msg+'\n')
+        if not any(item[0]=='capture-error' for item in stats['capture']):raise
+        await release_test_room([host])
+        return
+    stats=await host.page.evaluate('() => __qaAudio.stats()')
+    assert stats['captureMode']=='native-wav'
+    await release_test_room([host])
+    print('PASS native Chromium OS audio capture with a mono WAV device:',stats['capture'],flush=True)
+
+
+async def run(mode,url):
+    async with async_playwright() as pw:
+        with tempfile.TemporaryDirectory() as fixtures:
+            br=(NativeDevices(pw.chromium,fixtures,mode=='native-capture') if mode.startswith('voice-') or mode=='native-capture'
+                else await pw.chromium.launch(args=BROWSER_FLAGS))
+            try:
+                if mode=='mixed-five':await mixed(br,url,5,1)
+                elif mode=='mixed-ten':await mixed(br,url,10,6)
+                elif mode=='voice-ten':await ten_voice(br,url)
+                elif mode=='voice-phases':await phase_voice(br,url)
+                elif mode=='permission':await denied_game(br,url)
+                elif mode=='native-capture':await native_capture(br,url)
+            finally:await br.close()
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mode',choices=['mixed-five','mixed-ten','voice-ten','voice-phases','permission','native-capture'])
+    parser.add_argument('url')
+    args=parser.parse_args()
+    asyncio.run(run(args.mode,args.url))

@@ -1,5 +1,28 @@
 # 测试记录 / Verification record
 
+## 实时语音与人机升级 / Voice and bots
+
+Node.js 24 的 61 项规则、策略、Web Speech 客户端和 SQLite 集成测试全部通过。另将独立生产 Worker 加载到使用 SQLite 的测试宿主，验证了单人加四位人机的建房、凭证授权的语音入口、麦克风权限策略和源码下载。两份旧版房间数据分别保留了旧大厅以及投票中的身份、已投选票和历史聊天。
+
+| 项目 / Scope | 验证 / Evidence |
+| --- | --- |
+| 人数与规则 / Seats | 5–10 人全部 45 种至少有一名真人的人数组合；6 局混合引擎测试走到终局。All supported human/bot seat splits, plus six complete mixed engine games. |
+| 身份与并发 / Privacy and concurrency | 逐座可见信息、八角色盲区、匿名任务、刺杀频道、掉线托管、重连以及并发写入均有回归测试。Seat views, sealed choices, allowed channels, takeovers and competing requests use the real game validator. |
+| 难度 / Strategy | 同一批 288 个开局在四个难度各跑一遍，共 1,152 个终局。非法操作 0 次。[定义、结果与复现 / Definitions, results and reproduction](simulation/README.md) |
+| 媒体 / Media | 信令单测检查十人之间的 90 个单向收件路径。浏览器工作流另外用可识别的音频检查每条媒体路径、顺序发言、静音、刷新与刺杀权限。Signaling alone does not establish receipt of audio. |
+| 人机语音 / Bot speech | 通过注入的浏览器语音接口验证中英朗读的范围、静音、口述许可、草稿核对以及换阶段时丢弃待处理内容。In-device OS speech voices and vendor recognition services require separate equipment and language support. |
+
+两组混合浏览器对局在快速模式下完成了刺杀与终局。1 名模拟真人 + 4 名人机耗时 23.91 秒，6 名模拟真人 + 4 名人机耗时 16.23 秒。真人位由测试脚本立即操作，实际聚会的讨论时长由玩家决定。iPhone 13 配置的 WebKit 验证了触控布局、独立语言切换、无麦克风时的只听与文字操作。[对应运行 / Recorded run](https://github.com/fhw0914/Avalon/actions/runs/46249414501)
+
+独立 Chromium 进程使用 48 kHz 单声道测试麦克风。已验证音频经过顺序发言交接、恢复自由发言、任务与查验静音、刺杀专属频道及终局重新开放。十人测试分别读取每个接收座位的 RTP 包数、解码后波形和对端特有的音调；某些浏览器没有提供累计音频能量统计。[阶段验证 / Phase verification](https://github.com/fhw0914/Avalon/actions/runs/46249627599)
+
+十人语音实测使用十个独立 Chromium 进程和十个不同音调的原生单声道 WAV 测试输入。每个座位收到其余九人的音调，90 条单向路径都测得 RTP 包和解码后的有效波形。关麦与恢复、扬声器静音、单人音量、单人静音、手机视口刷新后重连也已通过。测试运行在云端，未覆盖十部实体手机或跨运营商 NAT。[十席逐路音频实测 / Per-peer media run](https://github.com/fhw0914/Avalon/actions/runs/46249852599/job/141305383019)
+
+[浏览器运行记录 / Browser runs](https://github.com/fhw0914/Avalon/actions/workflows/voice-ai.yml) · [复现测试 / Test code](../test/browser/voice_ai.py)
+
+## 首版基线 / Original release checks
+
+
 在 Node.js 24.22.3 上运行 `npm test`，27 项通过，0 项失败，0 项跳过。其中 23 项为规则测试，4 项为带真实 SQLite 存储的 API 集成测试。The recorded Node run passed all 27 tests. The five-player integration match used five independent HTTP credentials.
 
 | 实测范围 / Executed coverage | 结果 / Result |

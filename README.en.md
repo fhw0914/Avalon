@@ -6,15 +6,25 @@ The published Pages site has passed live room creation and cross-origin joining.
 
 [简体中文](README.md)
 
-Five to ten people play on separate phones or computers. One player creates a room, chooses a line-up and shares its link or code. Each player can switch between English and Simplified Chinese, even during a Quest.
+A table has five to ten seats. Play with friends on separate devices or fill open seats with bots. One player creates a room, chooses a line-up and shares its link or code. Each player can switch between English and Simplified Chinese, even during a Quest.
 
 Screens from the working game: [Chinese lobby](public/screenshots/lobby.jpg) · [English mobile lobby](public/screenshots/mobile-lobby.jpg) · [Five seats](public/screenshots/waiting-room.jpg) · [Mobile gameplay](public/screenshots/mobile-game.jpg) · [Final reveal](public/screenshots/endgame.jpg).
+
+## Solo practice and room audio
+
+Create a five-seat room, fill the four open seats with bots, mark yourself ready, and start. For a mixed game, let friends join first, then fill the remaining seats. Normal difficulty is the default. Hosts can set difficulty and personality per bot.
+
+Join room audio to listen, then enable your microphone to talk. Each listener can adjust or mute an individual player. Headphones help when several people speak at once. Hosts can choose open discussion or timed turns with an early-finish button. Quest execution and Lady inspections pause voice. At assassination, only Evil seats can enter their private discussion.
+
+Choose text, text with read-aloud, or interactive bot speech in the lobby. Read-aloud plays new lines on supported browsers. Each listener can mute all bots or individual voices. Interactive mode lets a consenting player dictate, review, and send a public message. Browser dictation may use the browser vendor’s online service. Transcription is off by default.
+
+[Voice setup, bot strategy, fairness and costs](docs/voice-ai.md) · [Simulation summary (CSV)](docs/simulation/by-difficulty.csv)
 
 ## Playing
 
 Enter a nickname, take a seat and mark yourself ready. Once the room reaches its configured size, the host starts the game. Check and confirm your private character information. The first Leader proposes a team and everyone votes. Good needs three successful Quests and must survive the Assassin's guess. Evil wins with three failed Quests, five consecutive rejected teams in one round or a successful assassination.
 
-Seats stay reserved during a game. Return using the same browser and its saved site data after a disconnect. A player whose input is required must reconnect to continue. Use the in-game guide for role descriptions, voting thresholds and Quest sizes.
+Seats stay reserved during a game. Return using the same browser and its saved site data after a disconnect. If the host enabled takeover before the game, a Normal bot can play for the seat after the grace period. Reconnecting returns control of the same role and preserves all submitted choices. Use the in-game guide for role descriptions, voting thresholds and Quest sizes.
 
 | Area | Included |
 | --- | --- |

@@ -36,3 +36,9 @@
 - 房间聊天和公开事件保留最近 160 条，投票和任务历史单独记录。Room history persists for the current game. Starting a rematch clears prior game records from the active room view.
 
 字段与接口细节见 [game contract](../CONTRACT.md)。
+
+## 语音与人机 / Voice and bots
+
+`server/voice-rules.mjs` derives channel membership and the timed speaker from the authoritative phase. `server/voice.mjs` authenticates signaling and writes expiring, recipient-specific messages and registrations to the voice tables. Audio travels between browsers using WebRTC. Opening the game alone does not request microphone access.
+
+`server/bots.mjs` schedules due actions during authenticated room updates. `server/strategy.mjs` consumes a projected player view, uses only role-appropriate evidence and emits ordinary game actions. Human and bot writes use the same room revision check. If every browser is closed, the scheduler waits for the next visit. [设置、策略与部署 / Configuration, strategy and deployment](voice-ai.md)

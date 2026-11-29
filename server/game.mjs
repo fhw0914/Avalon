@@ -1,4 +1,6 @@
 // Authoritative state. Only viewRoom() output may cross the server boundary.
+import {VOICE_DEFAULTS, validateVoiceSettings, voiceView, endVoiceTurn} from './voice-rules.mjs';
+
 export const QUEST_SIZES = {
   5: [2, 3, 2, 3, 3], 6: [2, 3, 4, 3, 4], 7: [2, 3, 3, 4, 4],
   8: [3, 4, 4, 5, 5], 9: [3, 4, 4, 5, 5], 10: [3, 4, 4, 5, 5],
@@ -6,9 +8,15 @@ export const QUEST_SIZES = {
 const EVIL_COUNTS = {5: 2, 6: 2, 7: 3, 8: 3, 9: 3, 10: 4};
 const OPTIONAL = ['percival', 'morgana', 'mordred', 'oberon'];
 const GOOD = ['merlin', 'percival', 'loyal'];
+const DIFFICULTIES = ['easy','normal','hard','expert'];
+const PERSONALITIES = ['analytical','aggressive','cautious','sociable','unpredictable'];
+const BOT_NAMES = ['Aldric','Rowan','Isolde','Tamsin','Carys','Bedwyr','Arden','Elian','Bran','Nimue',
+  'Eira','Taliesin','Orla','Bryn','Enid','Lucan','Gawain','Tristan','Igraine','Lynette','Kay','Owain'];
 const DEFAULT_SETTINGS = {
   capacity: 5, preset: 'basic', customRoles: [], lady: false,
-  targeting: false, speechSeconds: 0, voteSeconds: 0,
+  targeting: false, speechSeconds: 0, voteSeconds: 0, ...VOICE_DEFAULTS,
+  botCount: 0, botDifficulty:'normal', botPersonality:'random', botSpeech:'text',
+  botSpeed:'standard', takeover:false, takeoverSeconds:60,
 };
 const READY_CUTOFF = 35_000;
 const CHAT_LIMIT = 160;
@@ -52,7 +60,16 @@ export function getDeck(settings) {
 }
 function normalizeSettings(previous, update) {
   requireThat(isObject(update) && Object.keys(update).every(k => has(DEFAULT_SETTINGS, k)), 'INVALID_CONFIG');
-  const settings = {...previous, ...update};
+  const settings = {...DEFAULT_SETTINGS, ...previous, ...update};
+  validateVoiceSettings(settings);
+  requireThat(Number.isInteger(settings.botCount) && settings.botCount >= 0 && settings.botCount < settings.capacity,
+    'INVALID_CONFIG');
+  requireThat(DIFFICULTIES.includes(settings.botDifficulty) &&
+    (settings.botPersonality === 'random' || PERSONALITIES.includes(settings.botPersonality)) &&
+    ['text','tts','interactive'].includes(settings.botSpeech) &&
+    ['fast','standard','natural'].includes(settings.botSpeed) && typeof settings.takeover === 'boolean' &&
+    Number.isInteger(settings.takeoverSeconds) && settings.takeoverSeconds >= 15 && settings.takeoverSeconds <= 600,
+    'INVALID_CONFIG');
   getDeck(settings);
   requireThat(typeof settings.lady === 'boolean' && typeof settings.targeting === 'boolean', 'INVALID_CONFIG');
   for (const seconds of [settings.speechSeconds, settings.voteSeconds]) {
@@ -73,7 +90,7 @@ function activePlayer(room, id) {
   return player;
 }
 function isOnline(player, now) {
-  return player.lastSeenAt !== null && now - player.lastSeenAt < READY_CUTOFF;
+  return !!player.isBot || !player.botControlled && player.lastSeenAt !== null && now - player.lastSeenAt < READY_CUTOFF;
 }
 function enter(room, phase, now) {
   room.phase = phase;
@@ -81,8 +98,10 @@ function enter(room, phase, now) {
   room.phaseId = crypto.randomUUID();
 }
 function chatEntry(room, entry, now) {
-  room.chat.push({id: crypto.randomUUID(), at: now, ...entry});
-  if (room.chat.length > CHAT_LIMIT) room.chat.splice(0, room.chat.length - CHAT_LIMIT);
+  // Keep the separate evil log from causing visible gaps or evictions in the public log.
+  const log = entry.channel === 'evil' ? (room.evilChat ??= []) : room.chat;
+  log.push({id: crypto.randomUUID(), at: now, ...entry});
+  if (log.length > CHAT_LIMIT) log.splice(0, log.length - CHAT_LIMIT);
 }
 function event(room, key, data, now) {
   chatEntry(room, {event: key, data}, now);
@@ -92,15 +111,16 @@ function resetGame(room, now) {
     gameId: null, roles: {}, inspections: {}, confirmed: {}, votes: {}, cards: {},
     leaderId: null, quest: 1, team: [], rejections: 0, history: [], results: [],
     ladyId: null, ladyUsed: [], startedAt: null, endedAt: null, winner: null,
-    ending: null, targetId: null, finalSeats: null,
+    ending: null, targetId: null, finalSeats: null, evilChat:[], botTiming:null, voiceClock:null,
   });
-  for (const p of room.players) p.ready = false;
+  for (const p of room.players) { p.ready = !!p.isBot; p.botControlled = false; }
   enter(room, 'lobby', now);
 }
 export function createRoom(code, playerId, nickname, options = {}, now = Date.now()) {
   const room = {code, hostId: playerId, players: [], settings: normalizeSettings(DEFAULT_SETTINGS, options), chat: []};
   resetGame(room, now);
   joinRoom(room, playerId, nickname, now);
+  syncBotRoster(room, now);
   return room;
 }
 export function joinRoom(room, playerId, nickname, now = Date.now()) {
@@ -114,7 +134,65 @@ export function joinRoom(room, playerId, nickname, now = Date.now()) {
   event(room, 'joined', {playerId, name}, now);
 }
 export function touchPlayer(room, playerId, now = Date.now()) {
-  activePlayer(room, playerId).lastSeenAt = now;
+  const p = activePlayer(room, playerId);
+  requireThat(!p.isBot, 'ACCESS');
+  if (p.botControlled) {
+    p.botControlled = false;
+    event(room, 'humanReturned', {playerId:p.id, name:p.name}, now);
+  }
+  p.lastSeenAt = now;
+  delete p.leftAt;
+}
+function personality(value) {
+  return value === 'random' ? PERSONALITIES[randomInt(PERSONALITIES.length)] : value;
+}
+function syncBotRoster(room, now) {
+  const bots = room.players.filter(p => p.isBot);
+  while (bots.length > room.settings.botCount) {
+    const removed = bots.pop();
+    room.players = room.players.filter(p => p.id !== removed.id);
+    event(room,'removed',{playerId:removed.id,name:removed.name},now);
+  }
+  while (bots.length < room.settings.botCount) {
+    const available = BOT_NAMES.filter(name => !room.players.some(p => p.name.toLowerCase() === name.toLowerCase()));
+    const name = available[randomInt(available.length)];
+    const id = 'bot-' + crypto.randomUUID();
+    joinRoom(room,id,name,now);
+    const p = room.players.at(-1);
+    Object.assign(p,{isBot:true, ready:true, difficulty:room.settings.botDifficulty,
+      personality:personality(room.settings.botPersonality), avatar:randomInt(16)});
+    bots.push(p);
+  }
+}
+function configureBots(room, action) {
+  const all = action.target === '*';
+  const targets = room.players.filter(p => p.isBot && (all || p.id === action.target));
+  requireThat(targets.length > 0, 'ILLEGAL_TARGET');
+  requireThat(action.difficulty !== undefined || action.personality !== undefined, 'INVALID_CONFIG');
+  requireThat(action.difficulty === undefined || DIFFICULTIES.includes(action.difficulty), 'INVALID_CONFIG');
+  requireThat(action.personality === undefined || action.personality === 'random' ||
+    PERSONALITIES.includes(action.personality), 'INVALID_CONFIG');
+  for (const target of targets) {
+    if (action.difficulty !== undefined) target.difficulty = action.difficulty;
+    if (action.personality !== undefined) target.personality = personality(action.personality);
+  }
+  if (all) {
+    if (action.difficulty !== undefined) room.settings.botDifficulty = action.difficulty;
+    if (action.personality !== undefined) room.settings.botPersonality = action.personality;
+  }
+}
+export function activateCaretakers(room, now) {
+  if (!room.settings.takeover || room.phase === 'lobby' || room.phase === 'ended') return false;
+  let changed = false;
+  for (const p of room.players) {
+    if (p.isBot || p.botControlled) continue;
+    const absentSince = p.lastSeenAt ?? p.leftAt ?? room.phaseSince;
+    if (now - absentSince < room.settings.takeoverSeconds * 1000) continue;
+    p.botControlled = true;
+    event(room,'botTookOver',{playerId:p.id,name:p.name},now);
+    changed = true;
+  }
+  return changed;
 }
 function validQuests(room) {
   const completed = new Set(room.results.map(r => r.quest));
@@ -158,7 +236,10 @@ function updateTeam(room, id, action, now) {
   requireThat(Array.isArray(team) && team.length <= required &&
     team.every(member => room.players.some(p => p.id === member)) &&
     new Set(team).size === team.length, 'ILLEGAL_TEAM');
-  if (action.type === 'propose') requireThat(team.length === required, 'ILLEGAL_TEAM');
+  if (action.type === 'propose') {
+    requireThat(team.length === required, 'ILLEGAL_TEAM');
+    requireThat(!voiceView(room,id,now).speakerId, 'WRONG_PHASE');
+  }
   room.team = [...team];
   room.quest = action.quest;
   if (action.type === 'propose') {
@@ -226,25 +307,33 @@ function inspect(room, id, target, now) {
 function removePlayer(room, player, key, now) {
   room.players = room.players.filter(p => p.id !== player.id);
   if (room.hostId === player.id) {
-    room.hostId = (room.players.find(p => isOnline(p, now)) ?? room.players[0])?.id ?? null;
+    const humans = room.players.filter(p => !p.isBot);
+    room.hostId = (humans.find(p => isOnline(p, now)) ?? humans[0])?.id ?? null;
+    if (!room.hostId) room.players = [];
   }
+  room.settings.botCount = room.players.filter(p => p.isBot).length;
   event(room, key, {playerId: player.id, name: player.name}, now);
 }
 const PHASE = {
-  ready:'lobby', settings:'lobby', kick:'lobby', start:'lobby',
+  ready:'lobby', settings:'lobby', kick:'lobby', botProfile:'lobby', start:'lobby',
+  endVoiceTurn:'propose',
   confirm:'reveal', draft:'propose', propose:'propose', vote:'vote', mission:'mission',
   inspect:'lady', assassinate:'assassinate', rematch:'ended',
 };
-export function applyAction(room, id, action, now = Date.now()) {
+const BOT_ACTIONS = ['confirm','draft','propose','vote','mission','inspect','assassinate','botChat','endVoiceTurn'];
+export function applyAction(room, id, action, now = Date.now(), controller = 'human') {
   const player = activePlayer(room, id);
   requireThat(isObject(action) && typeof action.type === 'string', 'BAD_INPUT');
+  const actingAsBot = controller === 'bot';
+  requireThat(actingAsBot === !!(player.isBot || player.botControlled), 'ACCESS');
+  if (actingAsBot) requireThat(BOT_ACTIONS.includes(action.type), 'ACCESS');
   if (has(PHASE, action.type)) {
     requireThat(room.phase === PHASE[action.type], 'WRONG_PHASE');
-    if (!['settings', 'ready', 'kick'].includes(action.type)) {
+    if (!['settings', 'ready', 'kick', 'botProfile'].includes(action.type)) {
       requireThat(action.phaseId === room.phaseId, 'STALE_PHASE');
     }
   }
-  if (['settings', 'kick', 'start'].includes(action.type)) requireThat(id === room.hostId, 'HOST_ONLY');
+  if (['settings', 'kick', 'botProfile', 'start'].includes(action.type)) requireThat(id === room.hostId, 'HOST_ONLY');
   switch (action.type) {
     case 'ready':
       requireThat(typeof action.ready === 'boolean', 'BAD_INPUT');
@@ -252,13 +341,30 @@ export function applyAction(room, id, action, now = Date.now()) {
       break;
     case 'settings': {
       const settings = normalizeSettings(room.settings, action.settings);
-      requireThat(settings.capacity >= room.players.length, 'INVALID_CONFIG');
+      const humanCount = room.players.filter(p => !p.isBot).length;
+      requireThat(settings.capacity >= humanCount + settings.botCount, 'INVALID_CONFIG');
       if (JSON.stringify(settings) !== JSON.stringify(room.settings)) {
+        for (const p of room.players) {
+          if (p.isBot) {
+            if (settings.botDifficulty !== room.settings.botDifficulty) p.difficulty = settings.botDifficulty;
+            if (settings.botPersonality !== room.settings.botPersonality) p.personality = personality(settings.botPersonality);
+          } else p.ready = false;
+        }
+        if (settings.voiceEnabled !== (room.settings.voiceEnabled ?? VOICE_DEFAULTS.voiceEnabled)) {
+          room.voiceEpoch = crypto.randomUUID();
+        }
         room.settings = settings;
-        for (const p of room.players) p.ready = false;
+        syncBotRoster(room,now);
       }
       break;
     }
+    case 'botProfile':
+      configureBots(room,action);
+      for (const p of room.players) if (!p.isBot) p.ready = false;
+      break;
+    case 'endVoiceTurn':
+      endVoiceTurn(room,id,action.epoch,now);
+      break;
     case 'kick': {
       const target = room.players.find(p => p.id === action.target);
       requireThat(target && target.id !== id, 'ILLEGAL_TARGET');
@@ -267,7 +373,7 @@ export function applyAction(room, id, action, now = Date.now()) {
     }
     case 'leave':
       if (['lobby', 'ended'].includes(room.phase)) removePlayer(room, player, 'left', now);
-      else player.lastSeenAt = null;
+      else { player.lastSeenAt = null; player.leftAt = now; }
       return;
     case 'start': start(room, now); break;
     case 'confirm':
@@ -296,16 +402,37 @@ export function applyAction(room, id, action, now = Date.now()) {
       event(room, 'rematch', {}, now);
       break;
     }
+    case 'botChat': {
+      requireThat(actingAsBot, 'ACCESS');
+      requireThat(action.phaseId === room.phaseId, 'STALE_PHASE');
+      const v = voiceView(room,id,now);
+      const evilChannel = room.phase === 'assassinate' && faction(room.roles[id]) === 'evil';
+      requireThat((room.phase === 'propose' && (!v.speakerId || v.speakerId === id) && action.channel === 'public') ||
+        (evilChannel && action.channel === 'evil'), 'ACCESS');
+      const bilingual = {en:cleanText(action.bilingual?.en,500),zh:cleanText(action.bilingual?.zh,500)};
+      chatEntry(room,{playerId:id,text:bilingual.en,bilingual,botSpeech:true,channel:action.channel,
+        phaseId:room.phaseId,epoch:v.epoch},now);
+      break;
+    }
     case 'chat': {
+      if (action.dictated) {
+        const v = voiceView(room,id,now);
+        requireThat(room.settings.botSpeech === 'interactive' && v.canSend &&
+          v.channel === 'public' && (action.channel ?? 'public') === 'public' &&
+          v.epoch === action.epoch && action.phaseId === room.phaseId,'ACCESS');
+      }
       const text = cleanText(action.text, 500);
       requireThat(player.lastChatAt === null || now - player.lastChatAt >= 450, 'CHAT_TOO_FAST');
       player.lastChatAt = now;
-      chatEntry(room, {playerId: id, text}, now);
+      const channel = action.channel ?? 'public';
+      requireThat(channel === 'public' || (channel === 'evil' && room.phase === 'assassinate' &&
+        faction(room.roles[id]) === 'evil'), 'ACCESS');
+      chatEntry(room, {playerId: id, text, channel}, now);
       break;
     }
     default: requireThat(false, 'BAD_INPUT');
   }
-  player.lastSeenAt = now;
+  if (!actingAsBot) player.lastSeenAt = now;
 }
 function knowledge(room, id) {
   const role = room.roles[id];
@@ -325,13 +452,18 @@ export function viewRoom(room, id, now = Date.now()) {
   const players = roster.map((seat, i) => {
     const p = room.players.find(current => current.id === seat.id);
     return {id:seat.id, name:seat.name, seat:i + 1, ready:!!p?.ready, online:!!p && isOnline(p, now),
-      confirmed:has(room.confirmed, seat.id), voted:has(room.votes, seat.id)};
+      confirmed:has(room.confirmed, seat.id), voted:has(room.votes, seat.id),
+      isBot:!!p?.isBot,botControlled:!!p?.botControlled,avatar:p?.avatar ?? null,
+      difficulty:p?.isBot ? p.difficulty : p?.botControlled ? 'normal' : null,
+      personality:p?.isBot ? p.personality : p?.botControlled ? 'analytical' : null};
   });
   const assassinTargets = room.phase === 'assassinate' && role === 'assassin'
     ? room.players.filter(p => faction(room.roles[p.id]) === 'good').map(p => p.id) : [];
+  const chat = room.phase === 'assassinate' && faction(role) === 'evil'
+    ? [...room.chat,...(room.evilChat ?? [])].sort((a,b) => a.at-b.at) : room.chat;
   return {
     code:room.code, hostId:room.hostId, me:id, phase:room.phase, phaseId:room.phaseId,
-    phaseSince:room.phaseSince, gameId:room.gameId, settings:room.settings,
+    phaseSince:room.phaseSince, gameId:room.gameId, settings:{...DEFAULT_SETTINGS,...room.settings},voice:voiceView(room,id,now),
     deck:getDeck(room.settings), questSizes:QUEST_SIZES[room.settings.capacity],
     players, leaderId:room.leaderId, quest:room.quest, eligibleQuests:validQuests(room),
     team:room.team, rejections:room.rejections, history:room.history, results:room.results,
@@ -339,7 +471,7 @@ export function viewRoom(room, id, now = Date.now()) {
     private:{role, faction:role ? faction(role) : null, known:knowledge(room, id),
       inspections:room.inspections[id] ?? [], submitted:has(room.cards, id),
       voted:has(room.votes, id), assassinTargets},
-    chat:room.chat, startedAt:room.startedAt, endedAt:room.endedAt,
+    chat, startedAt:room.startedAt, endedAt:room.endedAt,
     winner:room.winner, ending:room.ending, targetId:room.targetId,
     revealed:room.phase === 'ended' ? room.roles : null,
   };

@@ -28,3 +28,9 @@ Approximate state reads as **connected players × duration in seconds ÷ average
 The Sites deployment serves the matching project source at `/download/avalon-online.zip` with an attachment header. Save the same archive locally with `node scripts/release.mjs`. It prints the output path and needs only Node.js. Each build embeds a fresh snapshot.
 
 在游戏站点打开 `/download/avalon-online.zip` 即可下载对应版本的完整源码。本地运行 `node scripts/release.mjs` 会生成相同的压缩包。压缩包按白名单收录代码、迁移、原画、测试和部署说明。
+
+## 语音与人机成本 / Voice and bot costs
+
+全员加入语音后，信令轮询与临时数据库读写会增加托管用量，十人的连接数也会高于小桌。真人语音在浏览器之间传输，AI 策略在游戏后端计算，朗读在听者设备上发起。没有购买媒体服务或大语言模型订阅。使用托管商的语音识别时，以浏览器提供商条款为准。
+
+Signaling adds polling, registration and message traffic to the hosting account. No paid media service, relay or LLM subscription was enabled. Direct audio uses players' connections. Optional self-hosted relays incur their operator's usual hosting and data charges. [Voice topology and optional TURN environment variables](voice-ai.md)
