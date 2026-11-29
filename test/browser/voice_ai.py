@@ -81,6 +81,20 @@ async def room(browser,url,n,humans,**settings):
     return [host,*guests]
 
 
+async def release_test_room(clients):
+    """Remove only the synthetic seats created by this successful test."""
+    host=clients[0]
+    state=await host.state()
+    if state['phase']=='ended':state=await host.act('rematch',state)
+    if state['phase']!='lobby':
+        raise AssertionError(f"Expected a finished or waiting test room, got {state['phase']}")
+    if state['settings'].get('botCount',0):
+        await host.act('settings',settings={'botCount':0})
+    for client in reversed(clients):
+        await client.act('leave')
+    print('Released synthetic seats and test room.',flush=True)
+
+
 async def start_game(clients):
     await asyncio.gather(*(p.act('ready',ready=True) for p in clients))
     host=clients[0]
@@ -169,7 +183,9 @@ async def mixed(browser,url,n,h):
             assert len(views[0]['revealed'])==n
             assert chatter, 'No bot discussion message'
             assert {'reveal','propose','vote'}<=phases
-            print(f'PASS mixed {h}+{n-h}: winner={views[0]["winner"]}, ending={views[0]["ending"]}, phases={sorted(phases)}, elapsed_s={time.monotonic()-match_start:.2f}',flush=True)
+            elapsed=time.monotonic()-match_start
+            await release_test_room(players)
+            print(f'PASS mixed {h}+{n-h}: winner={views[0]["winner"]}, ending={views[0]["ending"]}, phases={sorted(phases)}, elapsed_s={elapsed:.2f}',flush=True)
             return
         for p,state in zip(players,views):
             phase=state['phase'];mine=state['private']
@@ -199,7 +215,7 @@ async def ten_voice(browser,url):
     all_ids={p.pid for p in clients}
     await tones_match(clients,all_ids,180)
     metrics=await asyncio.gather(*(p.page.evaluate('() => __qaAudio.stats()') for p in clients))
-    assert all(m['receivers']>=9 and m['energy']>0 for m in metrics),metrics
+    assert all(m['receivers']>=9 and m['packets']>0 and m['decodedAudible']==9 and m['minDecodedRms']>.0003 for m in metrics),metrics
     await expect(clients[0].page.locator('[data-seat-id="'+clients[1].pid+'"].voice-speaking')).to_be_visible()
     print('PASS ten human profiles, 90 directed incoming tones matched; RTP:',json.dumps(metrics),flush=True)
     host,gwen=clients[:2]
@@ -226,6 +242,7 @@ async def ten_voice(browser,url):
     await gwen.page.reload()
     await join_voice(gwen)
     await tones_match(clients,all_ids,120)
+    await release_test_room(clients)
     print('PASS microphone mute/restore, speaker, listener gain/mute and mobile refresh/reconnection',flush=True)
 
 async def listener_gain(listener, remote, expected):
@@ -315,6 +332,7 @@ async def phase_voice(browser,url):
     await wait_channels(clients,'public')
     await enable_live(clients,'ended')
     await tones_match(clients,all_ids)
+    await release_test_room(clients)
     print('PASS sequential handoff, concurrent free restoration, reveal/vote/mission/Lady silence, Evil-only assassination and public ending',flush=True)
 
 
@@ -341,6 +359,7 @@ async def denied_game(browser,url):
     await perform(host.page,'send','chat')
     await perform(host.page,'ready')
     assert any(m.get('text')=='Typing with my microphone disabled.' for m in (await host.state())['chat'])
+    await release_test_room([host])
     print('PASS microphone denial preserves chat and readiness',flush=True)
 
 
@@ -386,9 +405,11 @@ async def native_capture(browser,url):
         if os.environ.get('GITHUB_STEP_SUMMARY'):
             with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as output:output.write('### Native microphone capability\n'+msg+'\n')
         if not any(item[0]=='capture-error' for item in stats['capture']):raise
+        await release_test_room([host])
         return
     stats=await host.page.evaluate('() => __qaAudio.stats()')
     assert stats['captureMode']=='native-wav'
+    await release_test_room([host])
     print('PASS native Chromium OS audio capture with a mono WAV device:',stats['capture'],flush=True)
 
 

@@ -7,6 +7,7 @@
     constructor(...args){super(...args);peers.add(this);}
   };
   const meters=new Map();
+  let decoded={};
   // Inspect the actual WebAudio graph that a listener uses for playback.
   const edges=new WeakMap(),sources=new WeakMap();
   const makeSource=AudioContext.prototype.createMediaStreamSource;
@@ -73,7 +74,7 @@
   async function probe(){
     const ctx=audio();await ctx.resume();
     const inputs=[...document.querySelectorAll('audio[data-voice-audio]')];
-    const tones={};
+    const tones={};decoded={};
     for(const el of inputs){
       const id=el.dataset.voiceAudio;
       if(!el.srcObject?.getAudioTracks().length)continue;
@@ -84,27 +85,32 @@
         fft.fftSize=2048;fft.smoothingTimeConstant=0;
         source.connect(fft);meter={stream:el.srcObject,source,fft};meters.set(id,meter);
       }
+      const wave=new Float32Array(meter.fft.fftSize);meter.fft.getFloatTimeDomainData(wave);
+      decoded[id]=Math.sqrt(wave.reduce((sum,v)=>sum+v*v,0)/wave.length);
       const spectrum=new Float32Array(meter.fft.frequencyBinCount);meter.fft.getFloatFrequencyData(spectrum);
       let peak=0,db=-Infinity;
       for(let i=2;i<spectrum.length;i++)if(spectrum[i]>db){peak=i;db=spectrum[i];}
-      tones[id]=Number.isFinite(db)&&db>-62?Math.round(peak*ctx.sampleRate/meter.fft.fftSize):0;
+      tones[id]=Number.isFinite(db)&&db>-62&&decoded[id]>.0003?Math.round(peak*ctx.sampleRate/meter.fft.fftSize):0;
     }
     return tones;
   }
   const headerStats=async()=>{
-    let receivers=0,packets=0,energy=0,sendEnabled=0,senders=0,connected=0;
+    let receivers=0,packets=0,energy=null,sendEnabled=0,senders=0,connected=0;
     for(const pc of peers){
       if(pc.connectionState==='closed')continue;
       if(pc.connectionState==='connected')connected++;
       for(const sender of pc.getSenders())if(sender.track?.kind==='audio'){senders++;if(sender.track.enabled)sendEnabled++;}
       const rows=await pc.getStats();
       for(const r of rows.values())if(r.type==='inbound-rtp'&&(r.kind==='audio'||r.mediaType==='audio')&&r.packetsReceived>0){
-        receivers++;packets+=r.packetsReceived;energy+=r.totalAudioEnergy||0;
+        receivers++;packets+=r.packetsReceived;if(Number.isFinite(r.totalAudioEnergy))energy=(energy??0)+r.totalAudioEnergy;
       }
     }
     const panel=document.querySelector('.voice-panel'),mic=panel?.querySelector('[data-voice-action="mic"]');
     const active=[...peers].filter(p=>p.connectionState!=='closed');
-    return {connected,receivers,packets,energy,sendEnabled,senders,captureMode,
+    const rms=Object.values(decoded);
+    return {connected,receivers,packets,rtpReportedEnergy:energy,
+      decodedAudible:rms.filter(level=>level>.0003).length,minDecodedRms:rms.length?Math.min(...rms):0,
+      sendEnabled,senders,captureMode,
       permission:(await navigator.permissions.query({name:'microphone'})).state,
       mic:mic?.getAttribute('aria-pressed'),canSend:panel?.dataset.canSend,
       directions:active.slice(0,2).flatMap(pc=>pc.getTransceivers().map(t=>[t.direction,t.currentDirection,t.sender.track?.readyState])),

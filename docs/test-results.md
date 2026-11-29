@@ -14,6 +14,8 @@ Node.js 24 的 61 项规则、策略、Web Speech 客户端和 SQLite 集成测�
 
 两组混合浏览器对局在快速模式下完成了刺杀与终局。1 名模拟真人 + 4 名人机耗时 23.91 秒，6 名模拟真人 + 4 名人机耗时 16.23 秒。真人位由测试脚本立即操作，实际聚会的讨论时长由玩家决定。iPhone 13 配置的 WebKit 验证了触控布局、独立语言切换、无麦克风时的只听与文字操作。[对应运行 / Recorded run](https://github.com/fhw0914/Avalon/actions/runs/46249414501)
 
+独立 Chromium 进程使用 48 kHz 单声道测试麦克风。已验证音频经过顺序发言交接、恢复自由发言、任务与查验静音、刺杀专属频道及终局重新开放。十人测试分别读取每个接收座位的 RTP 包数、解码后波形和对端特有的音调；某些浏览器没有提供累计音频能量统计。[阶段验证 / Phase verification](https://github.com/fhw0914/Avalon/actions/runs/46249627599)
+
 [浏览器运行记录 / Browser runs](https://github.com/fhw0914/Avalon/actions/workflows/voice-ai.yml) · [复现测试 / Test code](../test/browser/voice_ai.py)
 
 ## 首版基线 / Original release checks
