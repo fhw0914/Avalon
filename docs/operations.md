@@ -29,6 +29,21 @@ The Sites deployment serves the matching project source at `/download/avalon-onl
 
 在游戏站点打开 `/download/avalon-online.zip` 即可下载对应版本的完整源码。本地运行 `node scripts/release.mjs` 会生成相同的压缩包。压缩包按白名单收录代码、迁移、原画、测试和部署说明。
 
+### 复现本地语音和下载包 / Reproducing a release
+
+使用 Node.js 24，在全新目录解压源码后运行以下命令。`npm ci` 使用包锁中的公开 npm 地址和 SHA-512 校验值，安装精确版本 `@spelling-creator/spellophone@0.2.1`。构建首次需要下载依赖，发布后的朗读使用站点提供的本地引擎和词典。系统语音只使用浏览器明确标记为本地的语音。用户选择的浏览器语音识别可能使用浏览器供应商的网络服务。
+
+```sh
+npm ci
+node scripts/build-practice.mjs --check
+node scripts/prepare-speech.mjs
+npm test
+npm run build
+node scripts/release.mjs
+```
+
+The download includes the lockfile, engine preparation and game source, documentation, tests, and distributed screenshots. Generated files in `public/speech-engine/` and `node_modules/` are omitted from the source ZIP. Preparing speech copies the pinned browser/WASM files and the two language dictionaries and generates `speech-engine/LICENSE.txt` and `speech-engine/SOURCE.txt` alongside them. The latter identifies the exact upstream archives, patches, release workflow and source-build commands. The npm provenance statement identifies Spellophone commit `6d51a872d54a773e4969d7130fdaed665b2d6d18`. Its eSpeak NG source pin is version 1.52.0, commit `4870adfa25b1a32b4361592f1be8a40337c58d6c`. [Spellophone source archive](https://github.com/Spelling-Creator/spellophone/archive/6d51a872d54a773e4969d7130fdaed665b2d6d18.tar.gz) · [eSpeak NG source archive](https://github.com/espeak-ng/espeak-ng/archive/4870adfa25b1a32b4361592f1be8a40337c58d6c.tar.gz) · [Release workflow](https://github.com/Spelling-Creator/spellophone/blob/6d51a872d54a773e4969d7130fdaed665b2d6d18/.github/workflows/release.yml) · [npm provenance](https://registry.npmjs.org/-/npm/v1/attestations/@spelling-creator%2fspellophone@0.2.1)
+
 ## 语音与人机成本 / Voice and bot costs
 
 全员加入语音后，信令轮询与临时数据库读写会增加托管用量，十人的连接数也会高于小桌。真人语音在浏览器之间传输，AI 策略在游戏后端计算，朗读在听者设备上发起。没有购买媒体服务或大语言模型订阅。使用托管商的语音识别时，以浏览器提供商条款为准。

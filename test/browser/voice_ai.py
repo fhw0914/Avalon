@@ -104,7 +104,7 @@ async def start_game(clients):
 async def reveal(clients):
     views=await asyncio.gather(*(p.state() for p in clients))
     roles={p.pid:v['private']['role'] for p,v in zip(clients,views)}
-    await asyncio.gather(*(p.act('confirm',v) for p,v in zip(clients,views)))
+    await asyncio.gather(*(perform(p.page,'confirm') for p in clients))
     return roles
 
 

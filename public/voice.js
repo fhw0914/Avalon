@@ -532,7 +532,7 @@ class VoiceRoom {
     const live=!!(this.input&&!this.testing);
     label(this.micBtn,t(live?'micOff':'micOn'));this.micBtn.hidden=!this.joined;
     this.micBtn.disabled=!this.allowed()||this.busyMic;this.micBtn.setAttribute('aria-pressed',String(live));
-    label(this.speakerBtn,t(this.speakerMuted?'soundOn':'soundOff'));this.speakerBtn.hidden=!this.joined;
+    label(this.speakerBtn,t(this.speakerMuted?'soundOn':'soundOff'));this.speakerBtn.hidden=!this.joined&&!this.speakerMuted;
     this.speakerBtn.setAttribute('aria-pressed',String(this.speakerMuted));
     label(this.endBtn,t('finished'));this.endBtn.hidden=!this.policy?.speakerId||this.policy.speakerId!==this.me;
     label(this.exitBtn,t('leave'));this.exitBtn.hidden=!this.joined;

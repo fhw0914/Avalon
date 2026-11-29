@@ -85,6 +85,7 @@ export function createSpeechOutput(win, renderOffline=async(...args)=>(await imp
       try{synth.speak(u);}catch{offline();}
     }
     function begin(){
+      if(paused||stopped||closed)return;
       const voices=safeVoices(synth,spec.lang);
       if(voices.length&&win.SpeechSynthesisUtterance)startNative(voices[spec.voiceIndex%voices.length]);
       else offline();
@@ -95,7 +96,8 @@ export function createSpeechOutput(win, renderOffline=async(...args)=>(await imp
         if(source){offset+=ctx.currentTime-started;cleanupAudio();}
         if(utterance)synth.pause?.();},
       resume(){if(stopped||!paused)return;paused=false;
-        if(backend==='local'){if(buffer)startBuffer();}
+        if(!backend)begin();
+        else if(backend==='local'){if(buffer)startBuffer();}
         else if(utterance){synth.resume?.();}},
       volume(value){volume=value;if(gain)gain.gain.value=volume;
         if(utterance&&utterance.volume!==value){

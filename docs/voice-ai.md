@@ -15,7 +15,7 @@ Bot seats are labeled and ready automatically. The host can use one difficulty a
 
 **单人练习** 在此浏览器的独立 Worker 中运行，存档放在本机 IndexedDB。打开练习时要先加载网页和引擎文件，之后开始、投票、任务、AI 决策和存档均在设备内完成。刷新仍可恢复同一座位及身份，清除网站数据会删除该设备的练习存档。练习不创建可邀请的房间；与朋友同玩请用“创建房间”。
 
-The solo worker uses the same game transitions, per-seat views and bot strategy as online play. Its save is local to the current browser profile and website origin. The local device owner can inspect their solo save with developer tools. In multiplayer, the authoritative state stays server-side and only a player's filtered view reaches their device. Browser-provided dictation or a remotely supplied speech voice may have its own network requirements after the user opts in.
+The solo worker uses the same game transitions, per-seat views and bot strategy as online play. Its save is local to the current browser profile and website origin. The local device owner can inspect their solo save with developer tools. In multiplayer, the authoritative state stays server-side and only a player's filtered view reaches their device. The game downloads the English and Mandarin speech-engine assets from the game site when needed. The subtitle stays on the listener’s device. Browser-provided dictation can require a separate network connection to the recognition provider after the player consents.
 
 ## 语音在哪些阶段开放 / When players can talk
 
@@ -27,9 +27,9 @@ The solo worker uses the same game transitions, per-seat views and bot strategy 
 | 组队投票 / Team vote | 默认暂停，可在开局前开启 / Off by default, configurable before play |
 | 刺杀 / Assassination | 仅坏人可加入 / Evil seats only |
 
-每人主动加入语音，可只听、选择输入设备、测试自己的麦克风、调节其他玩家音量。发言光环根据本机接收或采集的音频电平生成。房主选择朗读或互动模式后，支持该功能的浏览器会朗读新发言。听者可关闭全部朗读，也能逐个静音。互动语音仅识别自愿参与者自己的输入，先生成可编辑草稿，确认发送后才进入公开讨论。文稿作为聊天消息保存在房间中，其他人机只能分析自己可见的消息。游戏不保存语音录音。
+每人主动加入语音，可只听、选择输入设备、测试自己的麦克风、调节其他玩家音量。发言光环根据本机接收或采集的音频电平生成。每位听者在“AI 发言”中点击“开启 AI 声音”，即可自动收听之后的发言，也可先点“试听”。朗读优先选用设备自带、明确标为本地的对应语言声音；缺少这种声音时，游戏会下载本站提供的离线引擎，在本机合成普通话或英语。听者可以逐席调整音量和静音，也可以暂停、跳过或重听。轮到 AI 的正式发言会等待已开启朗读的在线听者播放完毕或主动跳过；断线和超时会释放等待。互动语音仅识别自愿参与者自己的输入，先生成可编辑草稿，确认发送后才进入公开讨论。文稿作为聊天消息保存在房间中，其他人机只能分析自己可见的消息。游戏不保存语音录音。
 
-Players opt into room audio. Listen without a microphone, select and test an input, and adjust individual voices. Activity indicators measure the local audio signal. Read-aloud uses the listener's browser and installed voices. Interactive dictation requires individual consent and browser support. Review and send the draft to share it. Dictation may pass audio to the browser vendor. The application stores submitted chat but does not record microphone or peer audio. [Browser speech recognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)
+Players opt into room audio. Listen without a microphone, select and test an input, and adjust individual voices. Activity indicators measure the local audio signal. Select **Enable AI voices** once to hear subsequent lines automatically. **Test audio** plays a short sample. The game uses an explicitly local voice in the selected language, or synthesizes English or Mandarin on-device with its bundled engine. Individual volume, mute, pause, skip and replay are available in the AI voices panel. The speaking turn waits for enrolled listeners to finish or skip, subject to disconnect and timeout recovery. Interactive dictation requires individual consent and browser support. Review and send the draft to share it. Dictation may pass audio to the browser vendor. The application stores submitted chat but does not record microphone or peer audio. [Browser speech recognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)
 
 ## 难度与推理 / How difficulty works
 

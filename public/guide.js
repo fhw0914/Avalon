@@ -48,6 +48,7 @@ const copy = {
   evilWin: pair('破坏三项任务、让五次连续组队遭否决，或在最终刺杀中找出梅林。', 'Fail three Quests, reject five consecutive teams, or identify Merlin in the final assassination.'),
   playHeading: pair('一局如何进行', 'Playing a game'),
   ref: pair('查看人数与任务表', 'View the Quest table'),
+  dialogueGuide: pair('人机问答实例', 'Bot conversation examples'),
   browse: pair('查看八种角色', 'Browse all eight characters'),
   knowledge: pair('开局视野', 'Opening knowledge'),
   tactics: pair('角色提示', 'Playing this role'),
@@ -79,13 +80,16 @@ const chapters = [
     title: pair('准备与秘密认人', 'Set up & learn your role'),
     paragraphs: [
       pair('房主选择 5–10 人、角色配置和可选规则，分享房间码或邀请链接。所有人准备后开始。系统随机指定首任队长，洗牌分配身份。仅查看自己的角色卡与系统允许的认人信息。所有人确认后进入组队。', 'Choose 5–10 seats, a line-up and any variants, then share the room code or invitation. When everyone is ready, the host starts. The game randomly selects the first Leader and deals secret roles. Read your own card and permitted information. Team building begins once everyone confirms.'),
+      pair('在“单人练习”输入昵称，选 5–10 人桌，其余座位自动补人机。游戏与存档在此浏览器中运行。和朋友使用不同设备时，选择“创建房间”并分享邀请。房主可以在等待室移动座位或随机排座。开局后即使重连或更换队长，座号也保持固定。', 'For Solo practice, enter a nickname and choose 5–10 seats. Bots fill the remaining seats and this browser runs and saves the game. To play across devices, create a room and share the invitation. The host can move or shuffle seats in the lobby. Once play begins, reconnecting or rotating the Leader preserves seat numbers.'),
       pair('开局认人按三种视野处理。除奥伯伦外的坏人互认。梅林看见除莫德雷德以外的坏人。派西维尔看见梅林与在场的莫甘娜，不能分辨二者。普通忠臣没有额外信息。', 'Evil players recognize one another except Oberon. Merlin sees all Evil players except Mordred. Percival sees Merlin and, if present, Morgana without distinguishing them. Ordinary Loyal Servants have no extra information.'),
+      pair('查看“秘密身份确认”中的目标和名单，再点“我已确认身份”。对局中可打开“我的身份与已知信息”。圆桌的私密线索栏会列出你有权知道的座号和昵称。例如刺客看到“坏人队友”，派西维尔看到外观相同的候选标记；未启用莫甘娜时直接显示梅林。奥伯伦会看到双方无法互认的说明。点“暂时隐藏”收起线索栏及座位标记。', 'Read the objective and seat list in Private identity confirmation, then confirm your role. During play, reopen My role & information. The private clue banner lists permitted seats and names. The Assassin sees Evil allies, while Percival sees identically marked candidates, or Merlin alone if Morgana is absent. Oberon sees an explanation of mutual isolation. Hide clues conceals both the banner details and the private seat markers.'),
     ],
   },
   {
     title: pair('队长提名与全员投票', 'Propose a team & vote'),
     paragraphs: [
-      pair('队长按当前任务所需人数提名不同玩家，可以选自己。全员讨论，包括未入选者。每名玩家（包括队长）秘密选择赞成或反对。所有人投完后同时公开每个人的投票。', 'The Leader nominates the required number of different players and may join the team. Everyone may discuss. All players, including the Leader and those off the team, secretly choose Approve or Reject. Individual votes are revealed together once all votes are in.'),
+      pair('队长先公开初始队伍，可以选自己。顺序模式从队长的下一席开始顺时针发言，队长最后总结。例如八人局由 4 号带队，5、6、7、8、1、2、3 号依次发言，最后回到 4 号。每到新队长都重新计算顺序。房主可以追加自由讨论。', 'The Leader proposes an initial team and may include themselves. In seat-turn mode, the clockwise neighbor speaks first and the Leader summarizes last. At an eight-seat table led by seat 4, seats 5, 6, 7, 8, 1, 2 and 3 speak before seat 4. The order follows each new Leader. The host can add open discussion.'),
+      pair('队长听完意见后可以调整名单，确认最终队伍才开始投票。自由讨论模式也有初选和最终确认。全员秘密投票后，在独立揭晓面板同时显示每人的投票及合计票数。默认停留 8 秒，可由房主在开局前更改。提前关闭自己的面板不会影响其他玩家；历史记录里可以重看。', 'After discussion, the Leader may revise the line-up. Final confirmation locks the team and opens the secret ballot in either discussion mode. Once everyone votes, the reveal panel shows individual ballots and totals together. It stays for eight seconds by default, configurable before play. Dismissing your own panel only affects your screen. You can reopen past votes from history.'),
       pair('赞成票必须严格超过半数。平票或赞成未过半，队伍即遭否决，队长顺时针移交，重新组队。连续五次否决，坏人立即获胜。组队通过后，否决计数清零。', 'Approval requires a strict majority. A tie or a majority against rejects the team and passes leadership clockwise for another proposal. Five consecutive rejections give Evil an immediate win. An approved team resets the rejection count.'),
     ],
   },
@@ -94,6 +98,7 @@ const chapters = [
     paragraphs: [
       pair('仅入选队员各秘密提交一张任务牌。好人必须提交成功牌，坏人可以提交成功或失败。系统在全员交牌后匿名公布两种牌的总数，不公开谁提交了哪一张。', 'Only team members submit a card, one each, in secret. Good must submit Success, while Evil may submit Success or Fail. Once everyone on the team has played, only the aggregate card counts are revealed.'),
       pair('通常一张失败牌就会导致任务失败。7–10 人局的任务 IV 至少需两张失败牌。未触发终局时，顺时针转交队长并进行下一项任务；开启湖中仙女时可能先进行查验。', 'One Fail normally fails the Quest. In 7–10-player games, Quest IV needs at least two. If the game continues, pass leadership clockwise and proceed to the next Quest, resolving any Lady of the Lake inspection first.'),
+      pair('任务揭晓面板列出队员、两种任务牌的张数、失败门槛、当前比分及下一阶段。一张失败牌在需要双失败的任务中可能仍是任务成功。谁提交了哪张任务牌不会公开。', 'The Quest reveal lists the team, both card totals, the failure threshold, the score and the next step. A single Fail can appear in a successful two-Fail Quest. The individual cards remain anonymous.'),
     ],
   },
   {
@@ -109,6 +114,13 @@ const chapters = [
       pair('玩家可以自由声称任何身份或信息，也可以说谎。对局中不应展示角色牌、分享私密界面或讨论卡面插画。组队投票是公开记录，任务出牌始终保密。', 'Players may claim any identity or information, including bluffs. Keep Character cards and private screens hidden, and avoid discussing card artwork. Team votes become public records. Individual Quest cards stay secret.'),
       pair('任务成功不等于队员都是好人。失败说明队伍中至少有一名坏人。反对某次组队也不等于坏人；比较多个队伍、投票与发言，并用私人笔记整理判断。', 'A success can include Evil players. A Fail proves there was at least one Evil player on the team. A Reject vote on its own proves neither loyalty. Compare proposals, votes and explanations, and keep your deductions in private notes.'),
       pair('常用说法：“发车”指提议组队，“上车”指成为队员，“炸车”指破坏任务，“挡刀”指引导刺客误判，“双炸”指出现两张失败牌。', 'Table vocabulary includes proposing a team, being on the team, sabotaging a Quest, acting as a decoy for Merlin, and a double Fail.'),
+    ],
+  },
+  {
+    title: pair('听 AI 发言与点名提问', 'Hear the bots & ask a player'),
+    paragraphs: [
+      pair('房主选择“文字与朗读”或“互动语音”后，点“开启 AI 声音”，再用“试听”检查本机输出。新发言按顺序自动朗读，与中文字幕或英文字幕一致。可以暂停、跳过、重听及调整各座位音量。普通话和英语均可使用设备上的声音，也可由内置语音引擎在设备上合成。', 'With Text and speech or Interactive voice selected, press Enable AI voices and Test audio. Upcoming lines play in order with matching subtitles. You can pause, skip, replay, or adjust each seat’s volume. English and Mandarin use device voices or a bundled on-device speech engine.'),
+      pair('试着问“三号，你为什么上次反对，这次又带我？”人机会在合法的发言时段查阅公开投票和两次名单，再给出答复。支持语音识别的浏览器可经同意口述自己的问题，核对识别结果并发送。个别浏览器可能把音频交给厂商处理；也可直接打字。游戏不保存录音。', 'Try asking “Seat three, why did you reject my team last round and now include me?” On its legal turn, the bot checks the revealed ballot and team lists. On browsers with speech recognition, consent to dictate, review the text and send it. Some browsers send microphone input to their recognition provider. Typing works as well. The game does not record audio.'),
     ],
   },
   {
@@ -204,7 +216,7 @@ function rulesPage() {
       t(side) + '</h4><p>' + t(side + 'Win') + '</p></div></div>').join('') + '</div><h4 class="guide-section">' +
     t('playHeading') + '</h4>' + articles(chapters, 'c') +
     '<div class="guide-jumps"><button type="button" data-jump="table">' + icon('table') + t('ref') +
-    '</button><button type="button" data-jump="roles">' + icon('roles') + t('browse') + '</button></div>';
+    '</button><button type="button" data-jump="roles">' + icon('roles') + t('browse') + '</button></div><p><a href="https://github.com/fhw0914/Avalon/blob/main/docs/dialogue.md" target="_blank" rel="noopener noreferrer" style="color:var(--guide-gold)">' + t('dialogueGuide') + '</a></p>';
 }
 
 function rolesPage() {

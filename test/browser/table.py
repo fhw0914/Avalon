@@ -143,7 +143,7 @@ async def run(url, screenshots, executable=None):
                 seats = [str(p['seat']) for p in state['players'] if p['id'] in known]
                 assert await page.locator('[data-known-seat]').evaluate_all(
                     "els => els.map(e=>e.dataset.knownSeat)") == seats
-                if role in evil and seats and not captured_private:
+                if role in evil and seats and page != pages[1] and not captured_private:
                     await capture(page, screenshots, 'v2-private-recognition')
                     captured_private = True
                 await perform(page,'confirm')
@@ -162,7 +162,7 @@ async def run(url, screenshots, executable=None):
                 marks = await page.locator('.rt-seat:has([data-private-seat-mark])').evaluate_all(
                     'els=>els.map(e=>e.dataset.seatNumber)')
                 assert marks == expected
-                if v['private']['faction']=='evil' and expected and not captured_clues:
+                if v['private']['faction']=='evil' and expected and page != pages[1] and not captured_clues:
                     await capture(page,screenshots,'v2-private-table-clues')
                     captured_clues = True
                     await control(page,'toggleClues').click()

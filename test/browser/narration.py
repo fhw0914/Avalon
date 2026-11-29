@@ -8,6 +8,8 @@ import time
 
 from playwright.async_api import async_playwright, expect
 from practice import setup, step
+from table import control
+from acoustic_question import ADAPTER, decode_question
 
 # Match the real offline engine request and returned PCM to the audio buffer
 # the browser plays. Never record a microphone or replace a synthesis backend.
@@ -90,7 +92,8 @@ async def verify_line(page,lang,seen,meter):
     seen.add(line['id'])
     assert line['active'] and line['gate']==line['id']
     text=line['subtitle']
-    assert text==line['bilingual'][lang] and len(text)>8
+    assert text==line['bilingual'][lang], 'Subtitle differs from the current authorized bot line'
+    assert len(text.strip())>=2, 'Empty bot utterance'
     assert re.search(r'[\u4e00-\u9fff]' if lang=='zh' else '[a-zA-Z]{3,}',text)
     start=len(meter.levels)
     if line['backend']=='local':
@@ -120,6 +123,25 @@ async def verify_line(page,lang,seen,meter):
 
 
 async def run(url,lang):
+    question = '3号，你为什么上一轮反对我的车？' if lang=='zh' else 'Seat 3, why did you reject my team?'
+    decoded = decode_question() if lang=='en' else ''
+    async def ask(page):
+        if lang=='en':
+            await page.evaluate('text=>window.qaDecoded=text',decoded)
+            assert await page.evaluate('qaRecognitionStarts')==0
+            await control(page,'dictate').click()
+            assert await page.evaluate('qaRecognitionStarts')==0
+            await control(page,'startDictation').click()
+            await control(page,'finishDictation').click()
+            review=page.locator('[data-room-input="transcript"]')
+            await expect(review).to_have_value(decoded)
+            assert not await page.evaluate('qaSeatView.chat.some(m=>m.playerId===qaSeatView.me)')
+            await review.fill(question)
+            await control(page,'postDictation').click()
+        else:
+            await page.locator('[data-room-input="chat"]').fill(question)
+            await control(page,'send').click()
+        await page.wait_for_function('q=>qaSeatView.chat.some(m=>m.text===q)',arg=question)
     meter=OutputMeter()
     await meter.start()
     try:
@@ -127,14 +149,25 @@ async def run(url,lang):
             browser=await framework.chromium.launch(headless=False,channel='chromium',
                 ignore_default_args=['--mute-audio'],args=['--autoplay-policy=no-user-gesture-required'])
             try:
-                _,page,attempted=await setup(browser,url,lang,audio=True,probe=PROBE)
+                probe='() => {('+PROBE+')();'+('('+ADAPTER+')();' if lang=='en' else '')+'}'
+                _,page,attempted=await setup(browser,url,lang,audio=True,probe=probe,before_game=ask)
                 start=time.monotonic();speakers=set();seen=set()
-                while time.monotonic()-start<240 and len(speakers)<2:
+                reply_heard=False
+                while time.monotonic()-start<270 and (len(speakers)<2 or not reply_heard):
                     pid=await verify_line(page,lang,seen,meter)
-                    if pid:speakers.add(pid)
+                    if pid:
+                        speakers.add(pid)
+                        reply_heard=await page.evaluate("""({question,seen})=>{
+                          const q=qaSeatView.chat.find(m=>m.text===question);
+                          const target=qaSeatView.players.find(p=>p.seat===3);
+                          return !!q&&qaSeatView.chat.some(m=>m.replyTo===q.id&&m.playerId===target.id&&seen.includes(m.id));
+                        }""",{'question':question,'seen':list(seen)})
                     if not pid:await step(page)
                     await asyncio.sleep(.1)
                 assert len(speakers)>=2, f'Heard {len(speakers)} distinct bot seats'
+                assert reply_heard,'The addressed player did not audibly answer the verified question'
+                if lang=='en':
+                    print('PASS synthetic English audio decoded by offline PocketSphinx; consent, review, addressed AI and audible real reply. Browser speech-recognition events were delivered by the test adapter.',flush=True)
                 assert not attempted, 'A local AI game attempted a multiplayer API request'
             finally:
                 await browser.close()

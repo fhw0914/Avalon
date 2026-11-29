@@ -223,6 +223,7 @@ function adjustSeats(room, action) {
     requireThat(Number.isInteger(action.seat) && action.seat >= 1 && action.seat <= room.settings.capacity,'BAD_INPUT');
     const target = room.players.find(p=>p.id===action.target);
     requireThat(target,'ILLEGAL_TARGET');
+    if (target.seat===action.seat) return;
     const neighbor = room.players.find(p=>p.seat===action.seat);
     if (neighbor) neighbor.seat = target.seat;
     target.seat = action.seat;
@@ -548,10 +549,13 @@ export function applyAction(room, id, action, now = Date.now(), controller = 'hu
       room.confirmed[id] = true;
       if (Object.keys(room.confirmed).length === room.players.length) beginAttempt(room,now);
       break;
-    case 'initialTeam': case 'finalTeam':
-      requireThat(room.flowVersion === 2,'WRONG_PHASE');
+    case 'initialTeam':
+    case 'finalTeam':
     case 'draft':
-    case 'propose': updateTeam(room, id, action, now); break;
+    case 'propose':
+      requireThat(has(phases,action.type),'WRONG_PHASE');
+      updateTeam(room,id,action,now);
+      break;
     case 'vote': vote(room, id, action.approve, now); break;
     case 'mission': mission(room, id, action.success, now); break;
     case 'inspect': inspect(room, id, action.target, now); break;

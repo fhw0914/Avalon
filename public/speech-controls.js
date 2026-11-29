@@ -2,6 +2,7 @@ const rows={
   title:['AI 发言','AI voices'], enable:['开启 AI 声音','Enable AI voices'],disable:['关闭 AI 声音','Disable AI voices'],
   test:['试听','Test audio'],pause:['暂停','Pause'],resume:['继续','Resume'],skip:['跳过','Skip'],replay:['重听上一条','Replay last'],
   ready:['已开启自动朗读','Automatic speech is on'],locked:['开启后会自动朗读接下来的 AI 发言。','Enable once to hear upcoming AI turns automatically.'],
+  silentOutput:['房间扬声器已静音。可在室内语音面板中恢复播放。','Room sound is muted. Unmute it in the Room voice panel.'],
   mutedRoom:['房主已选择仅文字发言。','The host selected text-only AI turns.'],
   loading:['正在准备声音','Preparing speech'],speaking:['正在发言','Speaking'],paused:['已暂停','Paused'],
   replaying:['本机重听','Local replay'],testing:['试听语音','Audio test'],mix:['各座位音量','Seat volumes'],
@@ -65,7 +66,7 @@ export function mountSpeechControls(host,speech,view,lang){
   p.title.textContent=t('title');p.mix.textContent=t('mix');p.help.textContent=t('privacy');
   const speaker=view.players.find(x=>x.id===st.id);
   const identity=speaker?(lang==='en'?t('seat')+' '+speaker.seat:speaker.seat+t('seat'))+' · '+speaker.name:'';
-  const status=!supported?'unavailable':busy?st.phase:!allowed?'mutedRoom':st.enabled?'ready':'locked';
+  const status=!supported?'unavailable':st.globalMuted?'silentOutput':busy?st.phase:!allowed?'mutedRoom':st.enabled?'ready':'locked';
   p.status.textContent=(identity&&busy?identity+' · ':'')+(st.kind==='test'?t('testing')+' · ':st.kind==='replay'?t('replaying')+' · ':'')+t(status);
   p.sub.textContent=st.subtitle;p.sub.hidden=!st.subtitle;p.sub.lang=lang==='en'?'en':'zh-CN';
   p.error.hidden=st.notice!=='failed';p.error.textContent=p.error.hidden?'':t('failed');
@@ -75,7 +76,7 @@ export function mountSpeechControls(host,speech,view,lang){
   for(const key of ['enable','disable','test','pause','resume','skip','replay'])p[key].textContent=t(key);
   p.enable.hidden=!allowed||st.enabled;p.enable.disabled=!supported||st.busy;
   p.disable.hidden=!st.enabled;p.disable.disabled=st.busy;
-  p.test.disabled=busy||!supported||speech.listening;
+  p.test.disabled=busy||!supported||speech.listening||st.globalMuted;
   p.pause.hidden=st.phase==='paused'||!busy;p.resume.hidden=st.phase!=='paused';p.skip.hidden=!busy;
   p.replay.hidden=!st.canReplay||!st.enabled;p.replay.disabled=busy||speech.listening;
   mixer(p,speech,bots,lang,t);

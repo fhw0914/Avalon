@@ -1,7 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createRoom,joinRoom,applyAction,viewRoom,touchPlayer,advanceClock,activateCaretakers} from '../server/game.mjs';
-import {advanceBots} from '../server/bots.mjs';
 
 const T = 1730000000000;
 const ids = r => r.players.map(p=>p.id);
@@ -32,11 +31,6 @@ function initial(r,now=T) {
 function pass(r,now=T) {
   const v=viewRoom(r,r.hostId,now);
   cmd(r,v.discussion.speakerId,'endVoiceTurn',{epoch:v.voice.epoch},now);
-}
-function finishTalk(r,now=T) {
-  while(r.phase==='discussion' && r.settings.voiceMode==='sequential') pass(r,now);
-  if (r.phase==='freeDiscussion' || r.phase==='discussion') cmd(r,r.leaderId,'finishDiscussion',{},now);
-  cmd(r,r.leaderId,'finalTeam',{quest:r.quest,team:r.team},now);
 }
 function rejects(code,fn) { assert.throws(fn,e=>e.code===code); }
 

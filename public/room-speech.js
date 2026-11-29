@@ -115,8 +115,10 @@ export function createRoomSpeech({getState,onAction,onChange,onResult,onError,wi
       clearCurrent();queue=[];completed.clear();ackRetry=0;
       if(last?.msg.channel==='evil')last=null;
     }
+    let resumePausedId='';
     if(language&&language!==state.lang&&current?.kind!=='test'){
-      const old=clearCurrent();if(old?.msg)queue.unshift(old.msg);
+      const old=clearCurrent();
+      if(old?.msg){queue.unshift(old.msg);if(old.phase==='paused')resumePausedId=old.msg.id;}
     }
     language=state.lang;contextKey=key;
     const textOnly=v.settings.botSpeech==='text';
@@ -139,6 +141,7 @@ export function createRoomSpeech({getState,onAction,onChange,onResult,onError,wi
       if(enabled&&!silence&&audible(v,m,clock())&&!isMuted(m.playerId))queue.push(m);
     }
     seen=ids;refreshDeadline(v);acknowledge();pump();
+    if(resumePausedId&&current?.msg.id===resumePausedId)pause();
   }
   async function enable(value=true){
     if(disposed||preferenceBusy)return false;
@@ -270,7 +273,7 @@ export function createRoomSpeech({getState,onAction,onChange,onResult,onError,wi
   return {
     update,start,finish,stopInput,mutePlayback,enable,testAudio,pause,resume,skip,replay,setVolume,setMuted,
     volume:preference,isMuted,
-    get status(){return {enabled,busy:preferenceBusy,phase:current?.phase||'idle',id:current?.msg.playerId,
+    get status(){return {enabled,globalMuted:globalMute(),busy:preferenceBusy,phase:current?.phase||'idle',id:current?.msg.playerId,
       messageId:current?.msg.id,subtitle:current?.text||'',backend:current?.backend||'',
       canReplay:canReplayLast(getState()),kind:current?.kind,notice};},
     get listening(){return !!recognition;},get stopping(){return finishing;},

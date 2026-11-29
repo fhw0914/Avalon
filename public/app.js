@@ -213,8 +213,9 @@ function detach(forgetSeat) {
   else if(session) {
     if(forgetSeat){store.remove(seatKey(session.code));if(store.get('reserve')===session.code)store.remove('reserve');}
     else store.set('reserve',session.code);
+    if(store.get('active')===session.code)store.remove('active');
   }
-  clearTimeout(pollTimer);store.remove('active');session=null;view=null;revision=-1;delay=0;showingOffline=false;
+  clearTimeout(pollTimer);session=null;view=null;revision=-1;delay=0;showingOffline=false;
   roomUrl(null);header();landing();window.scrollTo(0,0);
 }
 function newId() {

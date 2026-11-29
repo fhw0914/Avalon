@@ -79,3 +79,27 @@ test('unedited v0 in-progress room resumes from sealed vote through normal HTTP,
   assert.equal(next.private.role,legacy.roles.old1);
   assert.equal(next.private.submitted,false);
 });
+
+test('a resumed unversioned table keeps V1 through game end and starts its rematch on V2',async t=>{
+  const {legacy,ok}=await oldRoom(t,'sealed-vote');
+  let v=await ok('old1');
+  for(const p of legacy.players.slice(1)) v=await ok(p.id,{type:'vote',approve:false,phaseId:v.phaseId});
+  for(let rejection=2;rejection<=5;rejection++) {
+    assert.equal(v.phase,'propose');
+    v=await ok(v.leaderId,{type:'propose',quest:1,team:['old1','old2'],phaseId:v.phaseId});
+    for (const p of legacy.players) v=await ok(p.id,{type:'vote',approve:false,phaseId:v.phaseId});
+  }
+  assert.equal(v.flowVersion,1);
+  assert.equal(v.phase,'ended');
+  assert.equal(v.ending,'fiveRejections');
+  v=await ok('old1',{type:'rematch',phaseId:v.phaseId});
+  assert.equal(v.flowVersion,2);
+  assert.equal(v.phase,'lobby');
+  assert.deepEqual(v.players.map(p=>p.seat),[1,2,3,4,5]);
+  for(const p of legacy.players) await ok(p.id,{type:'ready',ready:true});
+  v=await ok('old1',{type:'start',phaseId:v.phaseId});
+  for(const p of legacy.players) v=await ok(p.id,{type:'confirm',phaseId:v.phaseId});
+  assert.equal(v.phase,'initialTeam');
+  assert.equal(v.discussion.order.at(-1),v.leaderId);
+  assert.notEqual(v.gameId,legacy.gameId);
+});

@@ -87,6 +87,10 @@ jobs:
             pactl load-module module-null-sink sink_name=avalon_ci > /dev/null
             pactl set-default-sink avalon_ci
             if [[ "$SUITE" == speech-* ]]; then
+              if [[ "$SUITE" == speech-en ]]; then
+                sudo apt-get -qq install -y espeak-ng ffmpeg > /dev/null
+                python -m pip install 'pocketsphinx>=5.0,<6'
+              fi
               xvfb-run -a python test/browser/narration.py "$GAME_URL" "${SUITE#speech-}"
             else
               xvfb-run -a python test/browser/voice_ai.py "$SUITE" "$GAME_URL"
