@@ -2,13 +2,19 @@
 import argparse
 import asyncio
 import json
-from playwright.async_api import async_playwright,expect
+from playwright.async_api import async_playwright,expect,Error
 from voice_ai import Client,HERE,enter,voice_btn,release_test_room,tones_match,read_tones,BROWSER_FLAGS
 
 
 async def participant(browser,url,index,code=None,phone=False):
     context=await browser.new_context(viewport={'width':390 if phone else 1366,'height':844 if phone else 768},
         has_touch=phone,locale='en-US')
+    try:
+        # Grant the browser permission a real, opted-in speaker would hold.
+        # Some WebKit ports do not expose this setting through Playwright.
+        await context.grant_permissions(['microphone'])
+    except Error as error:
+        if 'permission' not in str(error).lower():raise
     js=(HERE/'voice-probe.js').read_text().replace('__QA_MODE__',json.dumps('cross-engine')).replace('__QA_FREQUENCY__',str(360+135*index))
     await context.add_init_script(js)
     page=await context.new_page()
@@ -18,9 +24,37 @@ async def participant(browser,url,index,code=None,phone=False):
     return Client(page,context,index,member,api)
 
 
+async def connect_room(room):
+    active={p.pid for p in room}
+    try:
+        await tones_match(room,active,38)
+        return
+    except AssertionError as failure:
+        # The UI surfaces ICE failure to a real participant. Permit one normal
+        # reconnect and require fresh decoded audio on both paths afterwards.
+        for p in room:
+            if await voice_btn(p,'retry').is_visible():
+                participant=p
+                break
+        else:
+            raise failure
+        await participant.page.bring_to_front()
+        retry=voice_btn(participant,'retry')
+        await retry.focus()
+        await retry.press('Enter')
+        mic=voice_btn(participant,'mic')
+        await expect(mic).to_be_enabled(timeout=15_000)
+        await expect(mic).to_have_attribute('aria-pressed','false')
+        await mic.focus()
+        await mic.press('Enter')
+        await expect(mic).to_have_attribute('aria-pressed','true',timeout=15_000)
+        print('A cross-engine pair used the normal room reconnect control; rechecking both media paths.',flush=True)
+        await tones_match(room,active,70)
+
+
 async def run(url,engine):
     async with async_playwright() as pw:
-        chrome=await pw.chromium.launch(channel='chromium',headless=False,args=BROWSER_FLAGS)
+        chrome=await pw.chromium.launch(channel='chromium',headless=False,args=[*BROWSER_FLAGS,'--disable-features=WebRtcHideLocalIpsWithMdns'])
         if engine=='firefox':
             other=await pw.firefox.launch(headless=False,firefox_user_prefs={
                 'media.peerconnection.ice.loopback':True,'media.autoplay.default':0,
@@ -49,7 +83,7 @@ async def run(url,engine):
                 await join.press('Enter')
                 await expect(voice_btn(p,'mic')).to_have_attribute('aria-pressed','true')
             rooms=((a,c),(b,d))
-            await asyncio.gather(*(tones_match(room,{p.pid for p in room},105) for room in rooms))
+            await asyncio.gather(*(connect_room(room) for room in rooms))
             for _ in range(4):
                 for room in rooms:
                     for member,received in zip(room,await read_tones(room)):

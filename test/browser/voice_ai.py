@@ -283,9 +283,13 @@ async def enable_live(clients, phase, current=None):
             await expect(person.page.locator(f'[data-seat-id="{current}"].voice-current-turn')).to_be_attached()
         mic=voice_btn(person,'mic')
         await expect(mic).to_be_enabled(timeout=45_000)
-        if await mic.get_attribute('aria-pressed')!='true':
+        auto=await person.page.locator('.voice-panel').evaluate(
+            "p=>p.dataset.autoResume==='true'&&p.dataset.micIntent==='true'")
+        if not auto and await mic.get_attribute('aria-pressed')!='true':
             await mic.click()
-        await expect(mic).to_have_attribute('aria-pressed','true',timeout=20_000)
+        # With stored consent and live intent, the pending capture is already
+        # starting on this epoch. A second mic gesture would cancel it.
+        await expect(mic).to_have_attribute('aria-pressed','true',timeout=25_000)
 
 
 async def check_owner(clients, phase, pid, automatic=False):
