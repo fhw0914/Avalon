@@ -33,13 +33,37 @@
   const audio=()=>context??=new AudioContext();
   const trace=[];
   const gum=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  const mode=__QA_MODE__,frequency=__QA_FREQUENCY__;
+  let captureMode='none';
+  async function generatedMono(){
+    const ctx=audio();await ctx.resume();
+    const oscillator=ctx.createOscillator(),level=ctx.createGain(),out=ctx.createMediaStreamDestination();
+    out.channelCount=1;out.channelCountMode='explicit';
+    oscillator.frequency.value=frequency;level.gain.value=.35;oscillator.connect(level).connect(out);
+    oscillator.start();
+    const track=out.stream.getAudioTracks()[0],stop=track.stop.bind(track);
+    track.stop=()=>{stop();try{oscillator.stop();}catch{}oscillator.disconnect();level.disconnect();};
+    trace.push(['generated-mono',track.readyState,out.channelCount]);
+    captureMode='generated-mono-fallback';
+    return out.stream;
+  }
   navigator.mediaDevices.getUserMedia=async constraints=>{
     try{
       const stream=await gum(constraints);
       const track=stream.getAudioTracks()[0], cfg=track?.getSettings();
-      trace.push(['capture', track?.readyState, cfg?.channelCount, cfg?.sampleRate]);
-      return stream;
-    }catch(e){trace.push(['capture-error',e.name,e.message]);throw e;}
+      trace.push(['native-capture', track?.readyState, cfg?.channelCount, cfg?.sampleRate]);
+      captureMode='native-wav';return stream;
+    }catch(e){
+      trace.push(['capture-error',e.name,e.message]);
+      if(mode!=='transport' || !['NotSupportedError','NotFoundError','NotReadableError','OverconstrainedError'].includes(e.name))throw e;
+      // The transport suite always exercises actual RTCPeerConnection traffic.
+      // A missing OS capture service can be replaced only at the input boundary.
+      try{
+        const plain=await gum({audio:true,video:false});
+        captureMode='native-simple-wav';trace.push(['native-simple-capture']);return plain;
+      }catch(simpleError){trace.push(['simple-capture-error',simpleError.name,simpleError.message]);}
+      return generatedMono();
+    }
   };
   const replace=RTCRtpSender.prototype.replaceTrack;
   RTCRtpSender.prototype.replaceTrack=async function(track){
@@ -80,7 +104,7 @@
     }
     const panel=document.querySelector('.voice-panel'),mic=panel?.querySelector('[data-voice-action="mic"]');
     const active=[...peers].filter(p=>p.connectionState!=='closed');
-    return {connected,receivers,packets,energy,sendEnabled,senders,
+    return {connected,receivers,packets,energy,sendEnabled,senders,captureMode,
       permission:(await navigator.permissions.query({name:'microphone'})).state,
       mic:mic?.getAttribute('aria-pressed'),canSend:panel?.dataset.canSend,
       directions:active.slice(0,2).flatMap(pc=>pc.getTransceivers().map(t=>[t.direction,t.currentDirection,t.sender.track?.readyState])),

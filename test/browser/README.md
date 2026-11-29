@@ -19,3 +19,12 @@ The repository's **Browser acceptance** GitHub Actions workflow provisions Chrom
 Run `npm run dev` and open `http://localhost:8787/__test/runner` (use the actual loopback port assigned by your dev host). Click **Run full game**. The runner mounts five copies of the actual UI, each with a separate storage namespace and its own seat from the real API. It uses a 390 px phone viewport for one seat. **Pause for screenshots** adds checkpoints at the hall, full waiting room, midgame and final reveal. This checks rendered multi-client behavior inside one browser; the Playwright workflow additionally uses five independent browser profiles.
 
 The harness and storage shim are served only on loopback hostnames by the explicitly enabled local development server. They are outside `public/`, GitHub Pages and both production Workers. The test reads role information only through each participant's rendered card.
+
+## iPhone WebKit
+
+The `mobile-webkit` job uses Playwright WebKit and its iPhone 13 touch profile. It checks the bilingual lobby and room, phone layout, four AI seats, difficulty settings, private role confirmation, and the ability to type while microphone capture is unavailable. On WebRTC-capable builds it joins a real local room as a listener, verifies that joining makes zero capture requests, then exercises the missing-device response and speaker controls. If the WebKit build lacks WebRTC, the job checks its bilingual fallback and names that limitation in the run summary. The test uses no physical iPhone, incoming audio or speech services.
+
+```sh
+python -m playwright install --with-deps webkit
+python test/browser/mobile_webkit.py http://localhost:8787/
+```

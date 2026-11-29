@@ -12,6 +12,8 @@ Node.js 24 的 61 项规则、策略、Web Speech 客户端和 SQLite 集成测�
 | 媒体 / Media | 信令单测检查十人之间的 90 个单向收件路径。浏览器工作流另外用可识别的音频检查每条媒体路径、顺序发言、静音、刷新与刺杀权限。Signaling alone does not establish receipt of audio. |
 | 人机语音 / Bot speech | 通过注入的浏览器语音接口验证中英朗读的范围、静音、口述许可、草稿核对以及换阶段时丢弃待处理内容。In-device OS speech voices and vendor recognition services require separate equipment and language support. |
 
+两组混合浏览器对局在快速模式下完成了刺杀与终局。1 名模拟真人 + 4 名人机耗时 23.91 秒，6 名模拟真人 + 4 名人机耗时 16.23 秒。真人位由测试脚本立即操作，实际聚会的讨论时长由玩家决定。iPhone 13 配置的 WebKit 验证了触控布局、独立语言切换、无麦克风时的只听与文字操作。[对应运行 / Recorded run](https://github.com/fhw0914/Avalon/actions/runs/46249414501)
+
 [浏览器运行记录 / Browser runs](https://github.com/fhw0914/Avalon/actions/workflows/voice-ai.yml) · [复现测试 / Test code](../test/browser/voice_ai.py)
 
 ## 首版基线 / Original release checks

@@ -22,6 +22,7 @@ const strings = {
   insecure: ['请使用 HTTPS 或本机 localhost 开启麦克风。', 'Open the game over HTTPS or localhost to use the microphone.'],
   denied: ['麦克风权限被拒绝。可继续收听，也可在浏览器的网站设置中允许麦克风。', 'Microphone access was denied. You can keep listening or allow the microphone in site settings.'],
   missing: ['未找到可用麦克风，请检查设备后重试。', 'No microphone found. Check your device and try again.'],
+  unsupportedInput: ['浏览器无法使用此麦克风的音频格式。可更换输入设备或继续收听。', 'The browser could not capture audio from this input. Choose another microphone or continue listening.'],
   captureError: ['麦克风无法使用，请检查其他应用或选择其他设备。', 'The microphone is unavailable. Check other apps or select another input.'],
   noCapture: ['此浏览器无法使用麦克风。你仍可收听。', 'Microphone input is unavailable in this browser. Listening is available.'],
   sendError: ['麦克风已连接，但音轨无法发送。请重新连接语音或选择其他输入。', 'Your microphone is available, but its audio track could not be sent. Reconnect voice or choose another input.'],
@@ -216,8 +217,19 @@ class VoiceRoom {
     try{
       const audio={echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1};
       if(this.device)audio.deviceId={exact:this.device};
-      const stream=await navigator.mediaDevices.getUserMedia({video:false,audio});
-      if(current!==this||request!==this.micSeq||epoch!==this.epoch||(!testing&&!this.allowed())){
+      const stillAuthorized=()=>current===this&&request===this.micSeq&&epoch===this.epoch&&(testing||this.allowed());
+      let stream;
+      try{
+        stream=await navigator.mediaDevices.getUserMedia({video:false,audio});
+      }catch(error){
+        // Some browser/device combinations reject voice-processing options even
+        // when ordinary capture is available. Keep the chosen physical input.
+        if(!['NotSupportedError','OverconstrainedError'].includes(error.name)||
+            error.constraint==='deviceId'||!stillAuthorized())throw error;
+        stream=await navigator.mediaDevices.getUserMedia({video:false,
+          audio:this.device?{deviceId:{exact:this.device}}:true});
+      }
+      if(!stillAuthorized()){
         stream.getTracks().forEach(t=>t.stop());return;
       }
       this.input=stream;this.permission='granted';
@@ -234,7 +246,7 @@ class VoiceRoom {
       if(current!==this||request!==this.micSeq)return;
       this.stopInput();
       this.micError=e.name;
-      this.error=['NotAllowedError','SecurityError'].includes(e.name)?'denied':['NotFoundError','OverconstrainedError'].includes(e.name)?'missing':'captureError';
+      this.error=['NotAllowedError','SecurityError'].includes(e.name)?'denied':['NotFoundError','OverconstrainedError'].includes(e.name)?'missing':e.name==='NotSupportedError'?'unsupportedInput':'captureError';
       this.readPermission();
     }finally{if(request===this.micSeq)this.busyMic=false;this.paint();}
   }

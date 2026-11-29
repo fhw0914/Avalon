@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [mixed-five, mixed-ten, voice-ten, voice-phases, permission]
+        suite: [mixed-five, mixed-ten, voice-ten, voice-phases, permission, native-capture]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,7 +75,17 @@ jobs:
             *) exit 2 ;;
           esac
           curl --retry 12 --retry-delay 1 --retry-connrefused --fail --silent "$GAME_URL" -o /dev/null
-          python test/browser/voice_ai.py "$SUITE" "$GAME_URL"
+          if [[ "$SUITE" == voice-* || "$SUITE" == native-capture ]]; then
+            sudo apt-get -qq install -y pulseaudio pulseaudio-utils > /dev/null
+            export XDG_RUNTIME_DIR="$RUNNER_TEMP/avalon-audio"
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+            pulseaudio --start --exit-idle-time=-1
+            pactl load-module module-null-sink sink_name=avalon_ci > /dev/null
+            pactl set-default-sink avalon_ci
+            xvfb-run -a python test/browser/voice_ai.py "$SUITE" "$GAME_URL"
+          else
+            python test/browser/voice_ai.py "$SUITE" "$GAME_URL"
+          fi
   mobile-webkit:
     name: iPhone WebKit lobby, AI and listen-only
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'local')

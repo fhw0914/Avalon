@@ -33,7 +33,7 @@ async def check_listening(page):
         await set_language(page, "en")
         return "The installed WebKit port lacked WebRTC. Its bilingual fallback and continued gameplay passed. Listen-only admission was not verified."
 
-    # Retain native WebRTC, networking, permission UI, and AudioContext.
+    # Retain native WebRTC, networking, audio playback, and AudioContext.
     # Only microphone capture is set to a known missing-device error.
     await page.evaluate("""() => {
       window.__captureAttempts = 0;

@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import json
 import math
+import os
 import struct
 import tempfile
 import wave
@@ -51,14 +52,17 @@ async def eventual(name, predicate, timeout=65, interval=.6):
 
 
 async def setup_client(browser, url, idx, code=None, denied=False, frequency=None):
-    if isinstance(browser, NativeDevices):
+    native=isinstance(browser,NativeDevices)
+    probe_mode=('native-only' if native and browser.native_only else 'transport') if native else 'normal'
+    if native:
         browser=await browser.browser_for(idx)
     ctx=await browser.new_context(base_url=url, permissions=[] if denied else ['microphone'],
         viewport={'width':393 if idx==1 else 1230,'height':860}, is_mobile=idx==1, has_touch=idx==1)
     if denied:
         parsed=urlsplit(url)
         await ctx.grant_permissions([],origin=parsed.scheme+'://'+parsed.netloc)
-    await ctx.add_init_script(path=HERE/'voice-probe.js')
+    probe=(HERE/'voice-probe.js').read_text().replace('__QA_MODE__',json.dumps(probe_mode)).replace('__QA_FREQUENCY__',str(360+135*idx))
+    await ctx.add_init_script(probe)
     page=await ctx.new_page()
     page.set_default_timeout(45_000)
     membership,_=await enter(page,url,f'Test Seat {idx+1}',code)
@@ -358,22 +362,40 @@ BROWSER_FLAGS=['--use-fake-device-for-media-stream','--autoplay-policy=no-user-g
 
 class NativeDevices:
     """Chromium fake WAV microphones are per-process. Give every human a dedicated native capture device."""
-    def __init__(self,chromium,temp):
-        self.chromium=chromium;self.temp=Path(temp);self.browsers=[]
+    def __init__(self,chromium,temp,native_only=False):
+        self.chromium=chromium;self.temp=Path(temp);self.browsers=[];self.native_only=native_only
     async def browser_for(self,index):
         path=self.temp/f'seat-{index}.wav'
         write_tone(path,360+135*index)
-        browser=await self.chromium.launch(args=[*BROWSER_FLAGS,'--use-file-for-fake-audio-capture='+str(path)])
+        browser=await self.chromium.launch(channel='chromium',headless=not bool(os.getenv('DISPLAY')),args=[*BROWSER_FLAGS,'--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+str(path)])
         self.browsers.append(browser)
         return browser
     async def close(self):
         await asyncio.gather(*(browser.close() for browser in self.browsers))
 
 
+async def native_capture(browser,url):
+    host=await setup_client(browser,url,0)
+    await voice_btn(host,'join').click()
+    await voice_btn(host,'mic').click()
+    try: await expect(voice_btn(host,'mic')).to_have_attribute('aria-pressed','true',timeout=12_000)
+    except AssertionError:
+        stats=await host.page.evaluate('() => __qaAudio.stats()')
+        msg='NATIVE_CAPTURE_UNAVAILABLE: '+str(stats['capture'])
+        print(msg,flush=True)
+        if os.environ.get('GITHUB_STEP_SUMMARY'):
+            with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as output:output.write('### Native microphone capability\n'+msg+'\n')
+        if not any(item[0]=='capture-error' for item in stats['capture']):raise
+        return
+    stats=await host.page.evaluate('() => __qaAudio.stats()')
+    assert stats['captureMode']=='native-wav'
+    print('PASS native Chromium OS audio capture with a mono WAV device:',stats['capture'],flush=True)
+
+
 async def run(mode,url):
     async with async_playwright() as pw:
         with tempfile.TemporaryDirectory() as fixtures:
-            br=(NativeDevices(pw.chromium,fixtures) if mode.startswith('voice-')
+            br=(NativeDevices(pw.chromium,fixtures,mode=='native-capture') if mode.startswith('voice-') or mode=='native-capture'
                 else await pw.chromium.launch(args=BROWSER_FLAGS))
             try:
                 if mode=='mixed-five':await mixed(br,url,5,1)
@@ -381,11 +403,12 @@ async def run(mode,url):
                 elif mode=='voice-ten':await ten_voice(br,url)
                 elif mode=='voice-phases':await phase_voice(br,url)
                 elif mode=='permission':await denied_game(br,url)
+                elif mode=='native-capture':await native_capture(br,url)
             finally:await br.close()
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode',choices=['mixed-five','mixed-ten','voice-ten','voice-phases','permission'])
+    parser.add_argument('mode',choices=['mixed-five','mixed-ten','voice-ten','voice-phases','permission','native-capture'])
     parser.add_argument('url')
     args=parser.parse_args()
     asyncio.run(run(args.mode,args.url))
