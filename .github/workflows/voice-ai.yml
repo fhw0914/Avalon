@@ -2,6 +2,10 @@ name: Voice and AI acceptance
 on:
   push:
     branches: [main, feature/voice-and-ai]
+  workflow_run:
+    workflows: ['Publish Pages and verify live game']
+    branches: [gh-pages]
+    types: [completed]
   workflow_dispatch:
     inputs:
       target:
@@ -12,10 +16,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: avalon-voice-ai-${{ github.ref }}-${{ inputs.target || 'local' }}
+  group: avalon-voice-ai-${{ github.ref }}-${{ github.event_name == 'workflow_run' && 'live-pages' || inputs.target || 'local' }}
   cancel-in-progress: true
 jobs:
   calibration:
+    if: github.event_name != 'workflow_run'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,6 +37,7 @@ jobs:
           path: ${{ runner.temp }}/simulation
           retention-days: 7
   browser:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -53,7 +59,7 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Test audio or mixed seats
         env:
-          CHECK_TARGET: ${{ inputs.target || 'local' }}
+          CHECK_TARGET: ${{ github.event_name == 'workflow_run' && 'live-pages' || inputs.target || 'local' }}
           SUITE: ${{ matrix.suite }}
           AVALON_DB: ':memory:'
         run: |
@@ -70,3 +76,30 @@ jobs:
           esac
           curl --retry 12 --retry-delay 1 --retry-connrefused --fail --silent "$GAME_URL" -o /dev/null
           python test/browser/voice_ai.py "$SUITE" "$GAME_URL"
+  mobile-webkit:
+    name: iPhone WebKit lobby, AI and listen-only
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'local')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install 'playwright>=1.50,<2'
+          python -m playwright install --with-deps webkit
+      - name: Check touch layout and microphone-unavailable behavior
+        env:
+          AVALON_DB: ':memory:'
+        run: |
+          node server/local.mjs --port 8787 > "$RUNNER_TEMP/game.log" 2>&1 &
+          game_pid=$!
+          trap 'kill "$game_pid" 2>/dev/null || true' EXIT
+          curl --retry 12 --retry-delay 1 --retry-connrefused --fail --silent http://127.0.0.1:8787/ -o /dev/null
+          python test/browser/mobile_webkit.py http://127.0.0.1:8787/

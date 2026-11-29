@@ -16,7 +16,7 @@ Create a five-seat room, fill the four open seats with bots, mark yourself ready
 
 Join room audio to listen, then enable your microphone to talk. Each listener can adjust or mute an individual player. Headphones help when several people speak at once. Hosts can choose open discussion or timed turns with an early-finish button. Quest execution and Lady inspections pause voice. At assassination, only Evil seats can enter their private discussion.
 
-Choose text, text with read-aloud, or interactive bot speech in the lobby. Listeners opt into playback individually. Interactive mode lets a consenting player dictate, review, and send a public message. Browser dictation may use the browser vendor’s online service. Transcription is off by default.
+Choose text, text with read-aloud, or interactive bot speech in the lobby. Read-aloud plays new lines on supported browsers. Each listener can mute all bots or individual voices. Interactive mode lets a consenting player dictate, review, and send a public message. Browser dictation may use the browser vendor’s online service. Transcription is off by default.
 
 [Voice setup, bot strategy, fairness and costs](docs/voice-ai.md) · [Simulation summary (CSV)](docs/simulation/by-difficulty.csv)
 

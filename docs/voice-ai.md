@@ -23,7 +23,7 @@ Bot seats are labeled and ready automatically. The host can use one difficulty a
 | 组队投票 / Team vote | 默认暂停，可在开局前开启 / Off by default, configurable before play |
 | 刺杀 / Assassination | 仅坏人可加入 / Evil seats only |
 
-每人主动加入语音，可只听、选择输入设备、测试自己的麦克风、调节其他玩家音量。发言光环根据本机接收或采集的音频电平生成。房主开启人机朗读后，听者自行启用。互动语音仅识别自愿参与者自己的输入，先生成可编辑草稿，确认发送后才进入公开讨论。文稿作为聊天消息保存在房间中，其他人机只能分析自己可见的消息。游戏不保存语音录音。
+每人主动加入语音，可只听、选择输入设备、测试自己的麦克风、调节其他玩家音量。发言光环根据本机接收或采集的音频电平生成。房主选择朗读或互动模式后，支持该功能的浏览器会朗读新发言。听者可关闭全部朗读，也能逐个静音。互动语音仅识别自愿参与者自己的输入，先生成可编辑草稿，确认发送后才进入公开讨论。文稿作为聊天消息保存在房间中，其他人机只能分析自己可见的消息。游戏不保存语音录音。
 
 Players opt into room audio. Listen without a microphone, select and test an input, and adjust individual voices. Activity indicators measure the local audio signal. Read-aloud uses the listener's browser and installed voices. Interactive dictation requires individual consent and browser support. Review and send the draft to share it. Dictation may pass audio to the browser vendor. The application stores submitted chat but does not record microphone or peer audio. [Browser speech recognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)
 
@@ -47,6 +47,14 @@ The browser exchanges WebRTC audio directly with eligible peers. The HTTPS Worke
 十人自由讨论最多有 45 对连接，每人最多发给 9 位同桌。顺序发言时只需连接当前发言人与听众。点对点方案免去媒体服务器；手机、上行带宽以及严格 NAT 会影响效果。SFU 可让发言者只上传一份音频，再由服务端转发，但需要持续运营媒体服务。TURN 解决直连受限的问题，仍需承载中继流量。
 
 The public deployment uses Cloudflare's free STUN endpoint for address discovery. A TURN relay or SFU has not been provisioned for this release. Restricted school, corporate, cellular or symmetric NAT networks may block some peer pairs. Worker calls, D1 operations and end-user bandwidth still count against the relevant hosting and network plans. See [hosting quotas](operations.md) and [Cloudflare's STUN/TURN FAQ](https://developers.cloudflare.com/realtime/turn/faq/).
+
+### 十人房的负载 / Ten-seat load
+
+十人全部加入后，每台设备最多维持九条连接。测试在十个经过认证的座位间投递了 90 个有方向的消息；公开 STUN 只帮助发现连接地址，音频带宽取决于实际连接和设备。服务器按批收发信令，最多每批 36 条、请求体 120 KiB。在数据库适配器测试中，满批投递同时遇到房间更新时，一个请求执行 9 条 SQL，单条最多使用 18 个绑定参数。稳定连接的普通查询执行 4 条 SQL 且不写入。Cloudflare D1 免费版的对应上限是每次 Worker 调用 50 条查询、每条查询 100 个绑定参数。[D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
+
+At a steady 1.5-second foreground voice poll, ten connected browsers make about 24,000 voice requests per hour before game polling, signaling retries or other rooms. This is an estimate from the polling interval. The Workers Free plan includes 100,000 requests per account per day; the D1 Free plan includes 5 million row reads and 100,000 row writes per day. Ten players fit the per-request database limits, but repeated long sessions can exhaust daily quotas. Use the provider dashboard for actual requests, row operations, compute time and storage. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)
+
+未续约的成员在 20 秒后从接收者名单消失。信令有效期为 90 秒。活跃房间以有索引的小批清理过期记录；完全停止访问时，过期数据可能留在磁盘，后续清理前也无法通过接口读取。Browser-to-browser media never enters either signaling table. Provider-managed database backups may retain previous table contents under the operator's retention policy.
 
 ### 配置自己的中继 / Optional self-hosted TURN
 

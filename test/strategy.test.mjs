@@ -74,16 +74,21 @@ test('public card totals constrain possibilities, including a successful fourth 
   const r=roomFor(7);
   const v=viewRoom(r,idOf(r,'loyal'));
   const target=v.players.find(p=>p.id!==v.me).id;
-  v.results=[publicQuest(4,[v.me,target],1)];
+  const team=[v.me,...v.players.filter(p=>p.id!==v.me).slice(0,3).map(p=>p.id)];
+  v.team=team;
+  v.results=[publicQuest(4,team,1)];
   const after=assessBot(v,expert);
-  near(after.players[target].evil,1);
+  assert.ok(team.reduce((s,id)=>s+after.players[id].evil,0)>=1-1e-8);
+  const one=assessBot({...v,quest:1},expert).teamRisk;
+  const two=assessBot({...v,quest:4},expert).teamRisk;
+  assert.ok(one>two);
+  // On a genuine two-person first Quest an ordinary Good seat can infer that
+  // their teammate submitted the only Fail. A Success alone does not clear them.
+  v.results=[publicQuest(1,[v.me,target],1)];
+  near(assessBot(v,expert).players[target].evil,1);
   v.results=[publicQuest(1,[v.me,target],0)];
   const inferred=assessBot(v,expert);
   assert.ok(inferred.players[target].evil>0 && inferred.players[target].evil<1);
-  v.team=[v.me,target];
-  const one=assessBot({...v,quest:1},expert).teamRisk;
-  const two=assessBot({...v,quest:4},expert).teamRisk;
-  assert.ok(one>two);near(two,0);
 });
 test('reads bilingual public claims and checks stated voting intentions against revealed ballots',()=>{
   const r=roomFor(7);
@@ -153,6 +158,10 @@ test('Evil teammates can debate Merlin after the third success; the same guess i
   const before=assessBot(v,expert).players[supposed].merlin;
   v.chat.push({playerId:idOf(r,'morgana'),channel:'evil',at:120,bilingual:{en:'I lean toward seat '+v.players.find(p=>p.id===supposed).seat+'.'}});
   assert.ok(assessBot(v,expert).players[supposed].merlin>before);
+  v.phase='propose';
+  const withPrivate=assessBot(v,expert).players;
+  v.chat=[];
+  assert.deepEqual(assessBot(v,expert).players,withPrivate);
 });
 test('every role can use each approach, so public phrasing is not a hidden-role fingerprint',()=>{
   const r=roomFor(), target=r.players[0].id;

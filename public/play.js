@@ -227,6 +227,7 @@ function settingsPanel(s){
      +selectKeys(s,'botDifficulty','botDifficulty',botDifficulties,f.botDifficulty)
      +selectKeys(s,'botPersonality','botPersonality',botPersonalities,f.botPersonality)
      +'<p class="rt-help">'+esc(t('bulkGuide'))+'</p>'
+     +(v.players.some(p=>p.isBot)?btn('applyAllAI',t('applyAllAI'),'users'):'')
      +selectKeys(s,'botSpeed','botSpeed',['fast','standard','natural'],f.botSpeed)
      +selectKeys(s,'botSpeech','botSpeech',['text','tts','interactive'],f.botSpeech)
      +toggle('takeover',t('takeover'),f.takeover)
@@ -486,6 +487,7 @@ async function handle(s,k){
  case 'start':return act(s,'start');
  case 'settings':s.form={...botDefaults,...structuredClone(v.settings)};s.settingsTab='ruleSettings';s.modal='settings';break;
  case 'fillBots':return act(s,'settings',{settings:{botCount:v.settings.capacity-v.players.filter(p=>!p.isBot).length}});
+ case 'applyAllAI':return act(s,'botProfile',{target:'*',difficulty:s.form.botDifficulty,personality:s.form.botPersonality},()=>s.ctx.toast(t('saved')));
  case 'saveBot':return act(s,'botProfile',{target:s.profileId,...s.profile},()=>{s.modal=null;s.ctx.toast(t('saved'))});
  case 'dictate':if(!allowDictation(s))return;s.dictReview=null;s.modal='dictation';break;
  case 'startDictation':s.speechError=null;if(allowDictation(s))s.speech.start();return;
@@ -525,12 +527,12 @@ async function handle(s,k){
 export function renderRoom(root,view,context){
  if(!root||!view?.players||!view.private)return;
  let s=states.get(root);if(!s)s=setup(root);
- const old=s.v, prevLang=s.ctx?.lang, prevOffline=s.ctx?.offline;
+ const old=s.v, prevLang=s.lastLang, prevOffline=s.lastOffline;
  const reset=!old||old.code!==view.code||old.me!==view.me||old.gameId!==view.gameId;
  if(reset){
    s.mutedBots=read('avalon.ai-mutes.'+view.code+'.'+view.me,[]);
    s.dictReview=null;s.speechError=null;
-   s.modal=null;s.tab='chat';s.target='';s.chatDraft='';s.chatByAudience={};s.chatChannel='public';s.records.clear();s.notes=read(localNoteKey(view),{});s.stamp='';
+   s.modal=null;s.tab='chat';s.target='';s.chatDraft='';s.chatByAudience={};s.chatChannel=view.phase==='assassinate'&&view.private.faction==='evil'?'evil':'public';s.records.clear();s.notes=read(localNoteKey(view),{});s.stamp='';
  }else if(old.phaseId!==view.phaseId){
    s.target='';if(s.prefs.sound)sound();
    if(old.phase==='assassinate'||view.phase==='assassinate'){
@@ -538,7 +540,7 @@ export function renderRoom(root,view,context){
    }
    if(['strike','kick','settings','botProfile'].includes(s.modal)||view.phase==='ended')s.modal=null;
  }
- s.v=view;s.ctx=context;if(!context.offline)s.lastFresh=Date.now();s.t=(key,params)=>roomText(context.lang,key,params);
+ s.v=view;s.ctx=context;s.lastLang=context.lang;s.lastOffline=context.offline;if(!context.offline)s.lastFresh=Date.now();s.t=(key,params)=>roomText(context.lang,key,params);
  if(s.modal==='dictation'&&(!allowDictation(s)||old?.voice?.epoch!==view.voice?.epoch)){
    closeLocalDialog(s);s.ctx.toast(s.t('dictStopped'));
  }

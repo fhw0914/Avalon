@@ -220,3 +220,51 @@ test('concurrent polling commits bot and human confirmations once each; bot cred
   assert.equal(latest.state.me,host.playerId);
   assert.equal(latest.state.revealed,null);
 });
+
+test('sequential mixed discussion gives each bot a speaking window, then returns the floor to a human',()=>{
+  const r=makeRoom(2,5,{voiceMode:'sequential',voiceTurnSeconds:45,botSpeech:'tts'});
+  act(r,'host','start');
+  for(const p of r.players) act(r,p.id,'confirm',{},base,p.isBot?'bot':'human');
+  let now=base+1000;
+  const view=()=>viewRoom(r,'host',now);
+  advanceBots(r,now);
+  assert.equal(view().voice.speakerId,'host');
+  const initial=r.phaseId;
+  const proposal={quest:1,team:r.players.slice(0,2).map(p=>p.id)};
+  const leader=r.players.find(p=>p.id===r.leaderId);
+  reject('WRONG_PHASE',()=>act(r,leader.id,'propose',proposal,now,leader.isBot?'bot':'human'));
+  act(r,'host','endVoiceTurn',{epoch:view().voice.epoch},now);
+  for(const speaker of r.players.filter(p=>p.isBot)) {
+    assert.equal(view().voice.speakerId,speaker.id);
+    let message=null;
+    for(let i=0;i<30 && !message;i++) {
+      now+=500; advanceBots(r,now);
+      message=r.chat.find(m=>m.phaseId===initial && m.playerId===speaker.id && m.botSpeech);
+    }
+    assert.ok(message);
+    assert.equal(view().voice.epoch,message.epoch);
+    // At the next poll the line can still be playing, and the same seat owns the floor.
+    now+=1000; advanceBots(r,now);
+    assert.equal(view().voice.speakerId,speaker.id);
+    for(let i=0;i<30 && view().voice.speakerId===speaker.id;i++) {
+      now+=500; advanceBots(r,now);
+    }
+  }
+  assert.equal(view().voice.speakerId,'p1');
+  const timeForLastHuman=now;
+  now+=10_000; advanceBots(r,now);
+  assert.equal(view().voice.speakerId,'p1');
+  // A browser that sleeps across the rest of the clock receives the current stage.
+  now=timeForLastHuman+70_000;
+  const expired=view();
+  assert.equal(expired.voice.speakerId,null);
+  assert.equal(expired.voice.channel,'public');
+  assert.equal(expired.voice.canSend,true);
+  for(let i=0;i<30 && r.phase==='propose';i++) {
+    now+=500;
+    if(leader.isBot) advanceBots(r,now);
+    else act(r,leader.id,'propose',proposal,now);
+  }
+  assert.equal(r.phase,'vote');
+  assert.equal(view().voice.channel,'off');
+});

@@ -24,6 +24,8 @@ const strings = {
   missing: ['未找到可用麦克风，请检查设备后重试。', 'No microphone found. Check your device and try again.'],
   captureError: ['麦克风无法使用，请检查其他应用或选择其他设备。', 'The microphone is unavailable. Check other apps or select another input.'],
   noCapture: ['此浏览器无法使用麦克风。你仍可收听。', 'Microphone input is unavailable in this browser. Listening is available.'],
+  sendError: ['麦克风已连接，但音轨无法发送。请重新连接语音或选择其他输入。', 'Your microphone is available, but its audio track could not be sent. Reconnect voice or choose another input.'],
+  interruptedMic: ['语音重连后麦克风保持关闭，可手动重新打开。', 'Your microphone was switched off when the connection dropped. Enable it to speak again.'],
   lostMic: ['麦克风已断开，请重新打开或选择其他设备。', 'Microphone disconnected. Enable it again or choose another input.'],
   resumed: ['播放声音', 'Enable playback'], playBlocked: ['浏览器已暂停音频，点击恢复播放。', 'The browser paused audio. Tap to resume playback.'],
   noPeers: ['其他真人玩家加入语音后，可分别调节音量。', 'Individual volume controls appear when other players join voice.'],
@@ -209,7 +211,7 @@ class VoiceRoom {
     if(!testing&&!this.allowed())return;
     this.stopInput();
     if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){this.error=window.isSecureContext?'noCapture':'insecure';this.paint();return;}
-    this.testing=testing;this.busyMic=true;this.error='';this.paint();
+    this.testing=testing;this.busyMic=true;this.error='';this.micError='';this.paint();
     const epoch=this.epoch,request=this.micSeq;
     try{
       const audio={echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1};
@@ -223,26 +225,51 @@ class VoiceRoom {
       if(!track)throw new Error('missing input');
       track.onended=()=>{this.stopInput();this.error='lostMic';this.paint();};
       this.localGraph=this.makeGraph(stream,false);
+      this.sendTrack=testing?null:this.prepareSendTrack(track);
+      this.wasInterrupted=false;
       if(testing){this.testEnd=setTimeout(()=>{this.stopInput();this.paint();},8000);}
-      else {for(const p of this.peers.values())this.setSender(p,track);}
+      else {for(const p of this.peers.values())this.setSender(p,this.sendTrack);}
       this.scanDevices();
     }catch(e){
       if(current!==this||request!==this.micSeq)return;
       this.stopInput();
+      this.micError=e.name;
       this.error=['NotAllowedError','SecurityError'].includes(e.name)?'denied':['NotFoundError','OverconstrainedError'].includes(e.name)?'missing':'captureError';
       this.readPermission();
     }finally{if(request===this.micSeq)this.busyMic=false;this.paint();}
   }
+  prepareSendTrack(track){
+    // Some USB and software inputs ignore the preferred mono constraint. Match
+    // the pre-negotiated voice transceiver even when a stereo device is chosen.
+    if(track.getSettings?.().channelCount>1&&this.localGraph?.source){
+      try{
+        const mono=this.audioContext.createMediaStreamDestination();
+        mono.channelCount=1;mono.channelCountMode='explicit';
+        this.localGraph.source.connect(mono);
+        this.monoInput=mono;
+        return mono.stream.getAudioTracks()[0];
+      }catch{/* Send the original capture if the browser cannot mix the input. */}
+    }
+    return track;
+  }
   stopInput(){
     this.micSeq++;this.busyMic=false;clearTimeout(this.testEnd);
     this.input?.getTracks().forEach(t=>{t.enabled=false;t.onended=null;t.stop();});
-    this.input=null;this.testing=false;this.releaseGraph(this.localGraph);this.localGraph=null;
+    if(this.monoInput){
+      this.monoInput.stream.getTracks().forEach(t=>t.stop());
+      closeNode(this.monoInput);this.monoInput=null;
+    }
+    this.sendTrack=null;this.input=null;this.testing=false;this.releaseGraph(this.localGraph);this.localGraph=null;
     for(const peer of this.peers.values())this.setSender(peer,null);
   }
   setSender(peer,track){
     const sender=peer.tx?.sender;
     if(!sender)return;
-    sender.replaceTrack(track).catch(()=>{if(this.peers.get(peer.id)===peer&&track){this.error='captureError';this.paint();}});
+    sender.replaceTrack(track).catch(error=>{
+      if(this.peers.get(peer.id)===peer&&track===this.sendTrack&&track){
+        this.micError=error.name;this.error='sendError';this.paint();
+      }
+    });
   }
   makeGraph(stream,output){
     if(!this.audioContext)return null;
@@ -283,6 +310,7 @@ class VoiceRoom {
   }
   loseLease(){
     if(!this.joined||this.networkLost)return;
+    this.wasInterrupted=Boolean(this.input||this.busyMic)||this.wasInterrupted;
     this.networkLost=true;this.lastSync=0;this.generation++;this.inFlight=null;
     this.clearMedia();
     // Restart with a fresh instance so both sides discard earlier SDP and ICE.
@@ -360,7 +388,7 @@ class VoiceRoom {
   }
   async offer(peer,restart){
     try{
-      if(this.allowed()&&this.input&&!this.testing)await peer.tx.sender.replaceTrack(this.input.getAudioTracks()[0]);
+      if(this.allowed()&&this.input&&!this.testing)await peer.tx.sender.replaceTrack(this.sendTrack);
       const offer=await peer.pc.createOffer({iceRestart:restart});
       await peer.pc.setLocalDescription(offer);
       this.enqueue(peer,'offer',peer.pc.localDescription.sdp);
@@ -382,7 +410,7 @@ class VoiceRoom {
         peer.tx=pc.getTransceivers().find(t=>t.receiver.track.kind==='audio');
         if(!peer.tx)return;
         peer.tx.direction=this.policy.canSend?'sendrecv':'recvonly';
-        if(this.allowed()&&this.input&&!this.testing)await peer.tx.sender.replaceTrack(this.input.getAudioTracks()[0]);
+        if(this.allowed()&&this.input&&!this.testing)await peer.tx.sender.replaceTrack(this.sendTrack);
         await pc.setLocalDescription(await pc.createAnswer());
         this.enqueue(peer,'answer',pc.localDescription.sdp);
       }
@@ -428,7 +456,7 @@ class VoiceRoom {
   heartbeat(){
     if(this.joined&&this.lastSync&&Date.now()-this.lastSync>=leaseMs)this.loseLease();
     if(this.policy?.endsAt&&Date.now()>=this.policy.endsAt&&this.expiredEpoch!==this.epoch){
-      this.expiredEpoch=this.epoch;this.clearMedia();this.lastSync=0;
+      this.expiredEpoch=this.epoch;this.generation++;this.inFlight=null;this.clearMedia();this.lastSync=0;
       this.context.refresh();this.paint();
     }
     const levels=new Map();
@@ -466,6 +494,7 @@ class VoiceRoom {
     const listening=this.joined&&active;
     this.panel.dataset.joined=String(this.joined);this.panel.dataset.canSend=String(!!this.allowed());
     this.title.textContent=t('title');
+    this.panel.dataset.voiceChannel=this.policy?.channel||'off';
     this.mode.textContent=active?t(this.policy.channel==='evil'?'evil':this.policy.mode==='sequential'?'sequential':'free'):t(enabled?'blocked':'disabled');
     this.detail.hidden=!this.expanded;
     this.openBtn.setAttribute('aria-expanded',String(this.expanded));
@@ -478,12 +507,14 @@ class VoiceRoom {
     this.speakerBtn.setAttribute('aria-pressed',String(this.speakerMuted));
     label(this.endBtn,t('finished'));this.endBtn.hidden=!this.policy?.speakerId||this.policy.speakerId!==this.me;
     label(this.exitBtn,t('leave'));this.exitBtn.hidden=!this.joined;
-    label(this.playBtn,t('resumed'));this.playBtn.hidden=!this.needsGesture&&this.audioContext?.state!=='interrupted';
+    label(this.playBtn,t('resumed'));this.playBtn.hidden=!this.needsGesture&&!(this.joined&&this.audioContext&&this.audioContext.state!=='running');
     label(this.retryBtn,t('retry'));this.retryBtn.hidden=!failed&&this.error!=='failed';
     this.status.textContent=!active?t(enabled?'blocked':'disabled'):!this.joined?t('consent'):
       this.networkLost?t('network'):!this.lastSync?t('linking'):(!online&&!peers.length?t('waiting'):t(live?'live':this.policy.canSend?'listening':'listenOnly')+' · '+online+'/'+peers.length+' '+t('ready'));
     this.paintTime();
-    let issue=this.error;
+    this.panel.dataset.micState=this.busyMic?'requesting':this.testing?'testing':live?'live':'off';
+    this.panel.dataset.micError=this.micError||'';
+    let issue=this.error||(!this.networkLost&&this.wasInterrupted?'interruptedMic':'');
     if(!supported)issue=window.isSecureContext?'unsupported':'insecure';
     else if(failed&&!issue)issue='failed';
     else if(this.needsGesture&&!issue)issue='playBlocked';

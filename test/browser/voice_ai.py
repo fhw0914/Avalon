@@ -2,11 +2,14 @@
 import argparse
 import asyncio
 import json
-import os
+import math
+import struct
+import tempfile
+import wave
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright, expect
 from table import control, enter, perform
@@ -48,11 +51,14 @@ async def eventual(name, predicate, timeout=65, interval=.6):
 
 
 async def setup_client(browser, url, idx, code=None, denied=False, frequency=None):
-    ctx=await browser.new_context(base_url=url, permissions=['microphone'],
+    if isinstance(browser, NativeDevices):
+        browser=await browser.browser_for(idx)
+    ctx=await browser.new_context(base_url=url, permissions=[] if denied else ['microphone'],
         viewport={'width':393 if idx==1 else 1230,'height':860}, is_mobile=idx==1, has_touch=idx==1)
-    probe=(HERE/'voice-probe.js').read_text().replace('__QA_FREQUENCY__',str(frequency or 360+idx*135)).replace(
-            '__QA_DENIED__','true' if denied else 'false')
-    await ctx.add_init_script(probe)
+    if denied:
+        parsed=urlsplit(url)
+        await ctx.grant_permissions([],origin=parsed.scheme+'://'+parsed.netloc)
+    await ctx.add_init_script(path=HERE/'voice-probe.js')
     page=await ctx.new_page()
     page.set_default_timeout(45_000)
     membership,_=await enter(page,url,f'Test Seat {idx+1}',code)
@@ -104,6 +110,10 @@ async def propose(clients):
 async def join_voice(p):
     await voice_btn(p,'join').click()
     await voice_btn(p,'mic').click()
+    try:
+        await expect(voice_btn(p,'mic')).to_have_attribute('aria-pressed','true',timeout=12_000)
+    except AssertionError:
+        raise AssertionError('Microphone startup: '+str(await p.page.evaluate('() => __qaAudio.stats()'))) from None
 
 
 async def read_tones(clients):
@@ -141,6 +151,7 @@ async def mixed(browser,url,n,h):
     human_ids={p.pid for p in players}
     assert len(v['players'])==n
     assert len(set(x['id'] for x in v['players'])-human_ids)==n-h
+    match_start=time.monotonic()
     await start_game(players)
     phases=set(); types=set(); chatter=False
     deadline=time.monotonic()+220
@@ -154,7 +165,7 @@ async def mixed(browser,url,n,h):
             assert len(views[0]['revealed'])==n
             assert chatter, 'No bot discussion message'
             assert {'reveal','propose','vote'}<=phases
-            print(f'PASS mixed {h}+{n-h}: winner={views[0]["winner"]}, ending={views[0]["ending"]}, phases={sorted(phases)}',flush=True)
+            print(f'PASS mixed {h}+{n-h}: winner={views[0]["winner"]}, ending={views[0]["ending"]}, phases={sorted(phases)}, elapsed_s={time.monotonic()-match_start:.2f}',flush=True)
             return
         for p,state in zip(players,views):
             phase=state['phase'];mine=state['private']
@@ -319,6 +330,7 @@ async def denied_game(browser,url):
     host=await setup_client(browser,url,0,denied=True)
     await voice_btn(host,'join').click()
     await voice_btn(host,'mic').click()
+    assert await host.page.evaluate("navigator.permissions.query({name:'microphone'}).then(v=>v.state)")=='denied'
     # Local permission failure must leave the in-room game and normal chat usable.
     await expect(voice_btn(host,'mic')).to_have_attribute('aria-pressed','false')
     await host.page.locator('[data-room-input="chat"]').fill('Typing with my microphone disabled.')
@@ -328,18 +340,48 @@ async def denied_game(browser,url):
     print('PASS microphone denial preserves chat and readiness',flush=True)
 
 
-async def run(mode,url):
-    args=['--use-fake-device-for-media-stream','--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']
-    async with async_playwright() as pw:
-        br=await pw.chromium.launch(args=args)
-        try:
-            if mode=='mixed-five':await mixed(br,url,5,1)
-            elif mode=='mixed-ten':await mixed(br,url,10,6)
-            elif mode=='voice-ten':await ten_voice(br,url)
-            elif mode=='voice-phases':await phase_voice(br,url)
-            elif mode=='permission':await denied_game(br,url)
-        finally:await br.close()
+def write_tone(path,frequency):
+    rate=48000
+    samples=bytearray()
+    for i in range(rate*2):
+        t=i/rate
+        envelope=.23+.62*(.5-.5*math.cos(2*math.pi*3*t))
+        sample=.65*math.sin(2*math.pi*frequency*t) + .08*math.sin(4*math.pi*frequency*t)
+        samples.extend(struct.pack('<h',round(envelope*sample*32767)))
+    with wave.open(str(path),'wb') as wav:
+        wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(rate);wav.writeframes(samples)
 
+
+BROWSER_FLAGS=['--use-fake-device-for-media-stream','--autoplay-policy=no-user-gesture-required',
+    '--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']
+
+
+class NativeDevices:
+    """Chromium fake WAV microphones are per-process. Give every human a dedicated native capture device."""
+    def __init__(self,chromium,temp):
+        self.chromium=chromium;self.temp=Path(temp);self.browsers=[]
+    async def browser_for(self,index):
+        path=self.temp/f'seat-{index}.wav'
+        write_tone(path,360+135*index)
+        browser=await self.chromium.launch(args=[*BROWSER_FLAGS,'--use-file-for-fake-audio-capture='+str(path)])
+        self.browsers.append(browser)
+        return browser
+    async def close(self):
+        await asyncio.gather(*(browser.close() for browser in self.browsers))
+
+
+async def run(mode,url):
+    async with async_playwright() as pw:
+        with tempfile.TemporaryDirectory() as fixtures:
+            br=(NativeDevices(pw.chromium,fixtures) if mode.startswith('voice-')
+                else await pw.chromium.launch(args=BROWSER_FLAGS))
+            try:
+                if mode=='mixed-five':await mixed(br,url,5,1)
+                elif mode=='mixed-ten':await mixed(br,url,10,6)
+                elif mode=='voice-ten':await ten_voice(br,url)
+                elif mode=='voice-phases':await phase_voice(br,url)
+                elif mode=='permission':await denied_game(br,url)
+            finally:await br.close()
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)

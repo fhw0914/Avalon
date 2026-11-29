@@ -6,8 +6,6 @@
   window.RTCPeerConnection = class extends NativePeer {
     constructor(...args){super(...args);peers.add(this);}
   };
-  const frequency=__QA_FREQUENCY__;
-  const deny=__QA_DENIED__;
   const meters=new Map();
   // Inspect the actual WebAudio graph that a listener uses for playback.
   const edges=new WeakMap(),sources=new WeakMap();
@@ -33,21 +31,20 @@
   }
   let context;
   const audio=()=>context??=new AudioContext();
+  const trace=[];
   const gum=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia=async constraints=>{
-    if(deny)throw new DOMException('Microphone permission denied by test profile.','NotAllowedError');
-    // Exercise the browser capture API and permission system first, then use a
-    // known audio signal so the receiving client can identify the remote seat.
-    const captured=await gum(constraints);
-    const ctx=audio();
-    await ctx.resume();
-    const source=ctx.createOscillator(),level=ctx.createGain(),out=ctx.createMediaStreamDestination();
-    source.frequency.value=frequency;level.gain.value=0.28;
-    source.connect(level).connect(out);source.start();
-    const track=out.stream.getAudioTracks()[0];
-    const stop=track.stop.bind(track);
-    track.stop=()=>{stop();source.stop();captured.getTracks().forEach(t=>t.stop());};
-    return out.stream;
+    try{
+      const stream=await gum(constraints);
+      const track=stream.getAudioTracks()[0], cfg=track?.getSettings();
+      trace.push(['capture', track?.readyState, cfg?.channelCount, cfg?.sampleRate]);
+      return stream;
+    }catch(e){trace.push(['capture-error',e.name,e.message]);throw e;}
+  };
+  const replace=RTCRtpSender.prototype.replaceTrack;
+  RTCRtpSender.prototype.replaceTrack=async function(track){
+    try{return await replace.call(this,track);}
+    catch(e){trace.push(['replace-error',track?.kind,e.name,e.message]);throw e;}
   };
   async function probe(){
     const ctx=audio();await ctx.resume();
@@ -81,7 +78,14 @@
         receivers++;packets+=r.packetsReceived;energy+=r.totalAudioEnergy||0;
       }
     }
-    return {connected,receivers,packets,energy,sendEnabled,senders};
+    const panel=document.querySelector('.voice-panel'),mic=panel?.querySelector('[data-voice-action="mic"]');
+    const active=[...peers].filter(p=>p.connectionState!=='closed');
+    return {connected,receivers,packets,energy,sendEnabled,senders,
+      permission:(await navigator.permissions.query({name:'microphone'})).state,
+      mic:mic?.getAttribute('aria-pressed'),canSend:panel?.dataset.canSend,
+      directions:active.slice(0,2).flatMap(pc=>pc.getTransceivers().map(t=>[t.direction,t.currentDirection,t.sender.track?.readyState])),
+      panelText: panel?.innerText?.slice(0,220), capture:trace.slice(-5)};
+
   };
   window.__qaAudio={probe,stats:headerStats,gainFor};
 })();

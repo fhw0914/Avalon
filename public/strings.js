@@ -5,7 +5,7 @@ const copy = {
   seats:['5–10 名玩家','5–10 players'], hidden:['隐藏身份','Hidden roles'], online:['多人联机','Online multiplayer'], onlineShort:['联机','Online'],
   create:['创建房间','Create room'], join:['加入房间','Join room'], allRoles:['查看全部角色','View all roles'], good:['好人阵营','Good'], evil:['坏人阵营','Evil'],
   merlin:['洞悉黑暗，隐藏自己的身份。','Sees Evil while remaining hidden.'], percival:['辨别梅林，守护真正的先知。','Find and protect the true Merlin.'], morgana:['伪装梅林，迷惑派西维尔。','Appears to Percival as Merlin.'], assassin:['观察圆桌，找出隐藏的梅林。','Seek out Merlin in the final guess.'],
-  newHint:['邀请朋友入席，房主可在等待室调整角色和规则。','Invite your friends. Choose roles and optional rules at the table.'],
+  newHint:['邀请朋友入席，或在等待室用 AI 补满空位，独自练习。','Invite friends or fill empty seats with bots to practice solo.'],
   joinHint:['输入朋友分享的六位房间号，加入同一张圆桌。','Enter the six-digit room code shared by a friend.'],
   name:['你的昵称','Your nickname'], nameHint:['在圆桌上如何称呼你？','What should the table call you?'], code:['房间号码','Room code'], codeHint:['六位数字','Six digits'],
   size:['玩家人数','Table size'], playerUnit:[' 人',' players'], close:['关闭','Close'], connecting:['连接中…','Connecting…'],

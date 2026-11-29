@@ -29,7 +29,8 @@ function speak(room, view, opts, timing, now, channel) {
     const tts = view.settings.botSpeech !== 'text';
     const wordCount = line.en.trim().split(/\s+/).length;
     const readTime = Math.max(wordCount * 310, [...line.zh].length * 170);
-    timing.holdUntil = now + (tts ? Math.min(12_000,Math.max(2800,readTime)) : 900);
+    const endOfLine = now + (tts ? Math.min(12_000,Math.max(2800,readTime)) : 900);
+    timing.holdUntil = Math.min(endOfLine,view.voice.endsAt ?? Infinity);
   }
   return true;
 }

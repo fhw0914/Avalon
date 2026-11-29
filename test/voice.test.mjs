@@ -193,3 +193,44 @@ test('an in-flight private poll revalidates its channel if the game changes duri
   assert.ok(switched);
   assert.deepEqual(result,{status:409,error:'STALE_PHASE'});
 });
+test('maximum 36-signal batch and concurrent game writes stay inside D1 free invocation limits; expired rows use indexed sweeps',async t=>{
+  const l=lab(t), seats=await l.room(10), [host,...others]=seats;
+  await Promise.all(others.map(s=>l.voice(s,{},true)));
+  let calls=0,bindings=0,changed=false;
+  l.env.DB={prepare(sql){
+    return {bind(...args){
+      const st=l.db.prepare(sql).bind(...args);
+      bindings=Math.max(bindings,args.length);
+      const counted={};
+      for(const method of ['first','all','run']) counted[method]=async()=>{
+        calls++;
+        const out=await st[method]();
+        if(!changed && sql.startsWith('SELECT s.id,s.source')) {
+          changed=true;
+          await l.db.prepare('UPDATE avalon_rooms SET revision=revision+1 WHERE code=?').bind(host.code).run();
+        }
+        return out;
+      };
+      return counted;
+    }};
+  }};
+  const items=Array.from({length:36},(_,i)=>signal(others[i%others.length],{
+    kind:'ice',data:{candidate:'candidate:1 1 UDP 2113937151 192.0.2.1 12218 typ host',sdpMid:'0',sdpMLineIndex:0}
+  }));
+  const response=await l.voice(host,{config:true,signals:items},true);
+  assert.equal(response.status,200);assert.equal(response.peers.length,9);
+  assert.equal(calls,9);assert.equal(bindings,18);
+  // An enrolled no-signal poll in a stable epoch avoids all writes.
+  calls=0;await l.voice(host);assert.equal(calls,4);
+  l.env.DB=l.db;
+  for(const [table,column,index] of [['avalon_voice_members','seen','avalon_voice_members_seen'],['avalon_voice_signals','expires','avalon_voice_expiry']]){
+    const plan=await l.db.prepare('EXPLAIN QUERY PLAN SELECT rowid FROM '+table+' WHERE '+column+'<=? LIMIT 16').bind(0).all();
+    assert.ok(plan.results.some(q=>q.detail.includes(index)),JSON.stringify(plan.results));
+  }
+  await l.db.prepare('UPDATE avalon_voice_signals SET expires=? WHERE room=?').bind(Date.now()-1,host.code).run();
+  assert.deepEqual((await l.voice(others[0])).signals,[]);
+  await l.db.prepare('UPDATE avalon_voice_members SET seen=0 WHERE room=?').bind(host.code).run();
+  assert.deepEqual((await l.voice(host)).peers,[]);
+  const remaining=await l.db.prepare('SELECT count(*) AS count FROM avalon_voice_signals WHERE room=?').bind(host.code).first();
+  assert.equal(remaining.count,0);
+});

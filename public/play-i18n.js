@@ -8,6 +8,7 @@ const phrases = {
   aggressive:['激进型','Aggressive'], cautious:['谨慎型','Cautious'], sociable:['社交型','Sociable'], unpredictable:['善变型','Unpredictable'],
   botSpeed:['AI 行动速度','AI pace'], fast:['快速','Fast'], standard:['标准','Standard'], natural:['自然','Natural'],
   botSpeech:['AI 发言方式','AI speech'], text:['文字','Text'], tts:['文字与朗读','Text and speech'], interactive:['互动语音','Interactive voice'],
+  applyAllAI:['将所选难度和性格应用到全部 AI','Apply these profiles to every AI'],
   bulkGuide:['调整统一难度或性格会应用到所有 AI。可在玩家列表中单独调整。','Changing the default difficulty or personality updates all AI seats. Edit individual seats in the roster.'],
   aiProfileFor:['{name} 的人机设置','AI profile · {name}'], aiPreferences:['AI 语音','AI speech'], aiRead:['朗读 AI 发言','Read AI messages aloud'],
   aiReadSeat:['朗读此座位','Read this seat aloud'], mutedBots:['逐人朗读设置','Individual AI voices'], botTextOnly:['房主已选择 AI 文字发言。','The host selected text-only AI messages.'],
