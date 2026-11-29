@@ -8,6 +8,7 @@ const strings = {
   soundOn: ['打开扬声器', 'Unmute sound'], soundOff: ['静音扬声器', 'Mute sound'],
   speaker: ['扬声器', 'Sound'], listening: ['收听中', 'Listening'], live: ['麦克风已开', 'Mic live'],
   joinMic: ['加入语音', 'Join with mic'], close: ['关闭', 'Close'],
+  tapForMic:['浏览器需要你手动开麦。','Tap the mic to allow this input.'],
   seatSpeaking:['{seat} 号发言','Seat {seat} speaking'],
   lobbyTalk: ['大厅公聊 · 所有人均可发言','Lobby · everyone can speak'], reviewTalk: ['复盘公聊已恢复','Open debrief'],
   yourFloor: ['轮到你发言','Your turn to speak'], seatFloor: ['正在收听 {seat} 号发言','Listening to seat {seat}'],
@@ -141,6 +142,7 @@ class VoiceRoom {
   buildPanel(){
     const p=this.panel=el('section','voice-panel');
     this.mode=el('span','av-voice-mode');this.mode.dataset.voicePermission='';p.append(this.mode);
+    this.linkState=el('span','av-voice-link');this.linkState.dataset.voiceLink='';p.append(this.linkState);
     const controls=el('div','av-voice-controls');p.append(controls);
     this.joinMicBtn=button(controls,'joinMic','mic');this.joinBtn=button(controls,'join','speaker');
     this.micBtn=button(controls,'mic','mic');this.speakerBtn=button(controls,'speaker','speaker');
@@ -211,13 +213,8 @@ class VoiceRoom {
     if(!saved.joined||!this.autoResume||!this.micGranted)return;
     // Listening can be restored after this explicit previous opt-in. Browser
     // autoplay protection may separately require a tap to hear the first sound.
+    this.micIntent=saved.mic===true;
     this.unlock().catch(()=>{});this.enter();
-    if(!saved.mic)return;
-    const seq=this.micSeq;
-    this.readPermission().then(()=>{
-      if(current!==this||seq!==this.micSeq||!this.joined||!this.autoResume||this.permission!=='granted')return;
-      this.micIntent=true;this.savePreferences();this.maybeCapture();this.paint();
-    });
   }
   maybeCapture(){
     if(!this.allowed()||this.input||this.busyMic||this.testing)return;
@@ -225,7 +222,16 @@ class VoiceRoom {
     const key=this.generation+'/'+this.epoch;
     if(!explicit&&(!this.autoResume||!this.micIntent||!this.micGranted||this.autoAttempt===key))return;
     this.pendingEpoch='';this.autoAttempt=key;
-    this.capture(false);
+    if(explicit){this.capture(false);return;}
+    // OS permission can have changed while the room paused capture. Only an
+    // explicit microphone button may cause the browser to ask for permission.
+    const seq=this.micSeq;
+    this.readPermission().then(()=>{
+      if(current!==this||key!==this.generation+'/'+this.epoch||this.micSeq!==seq||
+        !this.autoResume||!this.micIntent||!this.allowed())return;
+      if(this.permission==='granted')this.capture(false,true);
+      else{this.needsMicTap=true;this.paint();}
+    });
   }
   suspendHandoff(){
     if(!this.joined||!this.policy?.canSend)return;
@@ -321,16 +327,16 @@ class VoiceRoom {
     this.paint();
   }
   allowed(){return this.joined&&this.lastSync>0&&Date.now()-this.lastSync<leaseMs&&!this.context.offline&&this.handoffEpoch!==this.epoch&&this.policy?.canSend&&speakerAllowed(this.policy,this.me);}
-  async capture(testing){
+  async capture(testing,automatic=false){
     if(testing?(!fresh(this.policy)||this.context.offline):(!this.allowed()||!this.micIntent))return;
     this.stopInput();
     if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){this.error=window.isSecureContext?'noCapture':'insecure';this.paint();return;}
-    this.testing=testing;this.busyMic=true;this.error='';this.micError='';this.paint();
+    this.testing=testing;this.busyMic=true;this.needsMicTap=false;this.error='';this.micError='';this.paint();
     const epoch=this.epoch,request=this.micSeq;
     try{
       const audio={echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1};
       if(this.device)audio.deviceId={exact:this.device};
-      const stillAuthorized=()=>current===this&&request===this.micSeq&&epoch===this.epoch&&(testing?(fresh(this.policy)&&!this.context.offline):(this.allowed()&&this.micIntent));
+      const stillAuthorized=()=>current===this&&request===this.micSeq&&epoch===this.epoch&&(!automatic||this.autoResume)&&(testing?(fresh(this.policy)&&!this.context.offline):(this.allowed()&&this.micIntent));
       let stream;
       try{
         stream=await navigator.mediaDevices.getUserMedia({video:false,audio});
@@ -669,7 +675,10 @@ class VoiceRoom {
     this.panel.dataset.micState=this.busyMic?'requesting':this.testing?'testing':live?'live':'off';
     this.panel.dataset.micError=this.micError||'';
     this.panel.dataset.connection=!this.joined?'out':!active?'paused':this.networkLost?'reconnecting':!this.lastSync?'joining':online?'connected':'waiting';
-    let issue=this.error||(this.networkLost?'network':this.wasInterrupted&&!this.autoResume?'interruptedMic':'');
+    this.linkState.hidden=!this.joined||!active;
+    const connected=online>0;this.linkState.textContent=connected?'✓':'…';
+    this.linkState.title=t(connected?'ready':this.lastSync?'waiting':'linking');this.linkState.setAttribute('aria-label',this.linkState.title);
+    let issue=this.error||(this.networkLost?'network':this.needsMicTap&&can?'tapForMic':this.wasInterrupted&&!this.autoResume?'interruptedMic':'');
     if(!supported)issue=window.isSecureContext?'unsupported':'insecure';
     else if(failed&&!issue)issue='failed';
     else if(this.needsGesture&&!issue)issue='playBlocked';

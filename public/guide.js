@@ -128,7 +128,7 @@ const chapters = [
     title: pair('真人语音与文字发言', 'Voice and text turns'),
     paragraphs: [
       pair('大厅和终局复盘可以自由交流。组队时只有队长可以说话或发文字。顺序发言时仅当前座位可以发送，其他人收听。认人、投票、任务出牌、投票与任务揭晓、仙女查验期间暂停发言。刺杀时坏人（包括奥伯伦）可私下讨论，好人看不到该频道的名单、消息或活动。', 'Everyone can talk in the lobby and postgame review. During initial and final selection only the Leader can speak or type. During clockwise discussion the current seat has the floor and the others listen. Identity confirmation, voting, Quest cards, both reveals and Lady inspections are silent. At assassination, Evil including Oberon may confer privately. Good players receive none of the channel’s membership, messages or activity.'),
-      pair('在底部语音栏加入后可以只听。要说话时先授权开麦。可在设置中选设备、测试音量或调整每位听者本机的播放音量。手动静音会保留。网络不通或没有麦克风时，可以在自己的发言轮次打字，并照常阅读公开记录。', 'Join using the bottom voice bar to listen. Enable and authorize your microphone when you want to speak. Settings let you choose an input, test audio and adjust the volume of each remote voice on your device. Manual mute persists. If audio is unavailable, type on your turn and continue reading the public record.'),
+      pair('在底部语音栏加入后可以只听。要说话时先授权开麦。可在设置中选设备、测试音量或调整你听到的各位玩家音量。手动静音会保留。网络不通或没有麦克风时，可以在自己的发言轮次打字，并照常阅读公开记录。', 'Join using the bottom voice bar to listen. Enable and authorize your microphone when you want to speak. Settings let you choose an input, test audio and adjust the volume of each remote voice on your device. Manual mute persists. If audio is unavailable, type on your turn and continue reading the public record.'),
     ],
   },
   {

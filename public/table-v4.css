@@ -27,6 +27,12 @@ body:has(.v4-workspace)>.site-footer{display:none}
 .v4-workspace .rr-layout>.rr-main{min-height:0;min-width:0;display:flex;height:100%;gap:7px}
 .v4-workspace .rr-layout>.rr-aside,.v4-workspace .rr-layout>.rr-split{position:relative;top:auto;height:100%;max-height:none}
 .v4-workspace .rr-aside [data-ledger-host],.v4-workspace .rr-aside .rr-panel{height:100%;min-height:0}
+@media(min-width:761px){
+  .v4-workspace>.rr-layout{grid-template-rows:minmax(0,1fr)}
+  .v4-workspace .rr-layout>.rr-aside{display:grid;grid-template-rows:minmax(0,1fr);min-height:0;align-self:stretch}
+  .v4-workspace .rr-aside [data-ledger-host]{overflow:hidden}
+  .v4-workspace .rr-panel .rr-body{flex:1 1 0;min-height:0;overflow-y:auto}
+}
 .v4-workspace .rt-table-panel{display:flex;flex:1;min-height:0;flex-direction:column;justify-content:space-between;padding:9px 14px}
 .v4-workspace .rt-table-heading{padding-bottom:5px;gap:5px}
 .v4-workspace .rt-table-heading h2{font-size:clamp(1rem,1.7vw,1.35rem)}

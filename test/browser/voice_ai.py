@@ -288,14 +288,19 @@ async def enable_live(clients, phase, current=None):
         await expect(mic).to_have_attribute('aria-pressed','true',timeout=20_000)
 
 
-async def check_owner(clients, phase, pid):
+async def check_owner(clients, phase, pid, automatic=False):
     owner=next(p for p in clients if p.pid==pid)
     for client in clients:
         await expect(client.page.locator('.rt-shell')).to_have_attribute('data-room-phase',phase)
         await expect(client.page.locator('.voice-panel')).to_have_attribute('data-can-send',str(client==owner).lower())
         if client!=owner:
             assert (await client.page.evaluate('() => __qaAudio.stats()'))['sendEnabled']==0
-    await enable_live([owner],phase)
+    if automatic:
+        # The client has explicitly enabled auto-resume while an OS-authorized
+        # capture was running. A fresh turn should reopen capture without a click.
+        await expect(voice_btn(owner,'mic')).to_have_attribute('aria-pressed','true',timeout=25_000)
+    else:
+        await enable_live([owner],phase)
     await tones_match(clients,{pid})
     print(f'PASS {phase}, only seat {owner.index+1} sent an identifiable tone to all four listeners.',flush=True)
 
@@ -336,6 +341,13 @@ async def phase_voice(browser,url):
     directory=Path(scenes) if scenes else None
     from round_checks import screenshot
     await screenshot(clients[0].page,directory,'v4-lobby-voice-live')
+    for client in clients:
+        await voice_btn(client,'settings').click()
+        auto=client.page.locator('[data-voice-auto-resume]')
+        await expect(auto).not_to_be_checked()
+        await auto.check()
+        await client.page.locator('[data-voice-dialog] [data-voice-action="close"]').click()
+    manual_mute=None
     await start_game(clients)
     await quiet(clients,'reveal')
     roles=await reveal(clients)
@@ -347,7 +359,8 @@ async def phase_voice(browser,url):
             by_seat=[p['id'] for p in v['players']]
             assert lead==by_seat[(by_seat.index(previous_leader)+1)%len(by_seat)]
         previous_leader=lead
-        if i<2:await check_owner(clients,'initialTeam',lead)
+        if i<2:
+            await check_owner(clients,'initialTeam',lead,automatic=lead!=manual_mute)
         v=await submit_team(clients,'initialTeam')
         order=v['discussion']['order']
         assert order[-1]==lead
@@ -355,12 +368,16 @@ async def phase_voice(browser,url):
             assert v['phase']=='discussion' and v['discussion']['speakerId']==pid
             person=next(p for p in clients if p.pid==pid)
             if i==0 or (i==1 and turn==0):
-                await check_owner(clients,'discussion',pid)
+                await check_owner(clients,'discussion',pid,automatic=pid!=manual_mute)
                 if i==0 and turn==0:
                     await screenshot(person.page,directory,'v4-speaker-voice-live')
+                    await voice_btn(person,'mic').click()
+                    await expect(person.page.locator('.voice-panel')).to_have_attribute('data-mic-intent','false')
+                    await tones_match(clients,set())
+                    manual_mute=pid
             v=await person.act('endVoiceTurn',v,epoch=v['voice']['epoch'])
         assert v['phase']=='finalTeam'
-        if i==0:await check_owner(clients,'finalTeam',lead)
+        if i==0:await check_owner(clients,'finalTeam',lead,automatic=lead!=manual_mute)
         v=await submit_team(clients,'finalTeam')
         if i<2:await quiet(clients,'vote')
         await asyncio.gather(*(p.act('vote',v,approve=i>0) for p in clients))
@@ -392,8 +409,9 @@ async def phase_voice(browser,url):
     await killer.act('assassinate',await killer.state(),target=next(p.pid for p in goods if roles[p.pid]=='merlin'))
     await wait_channels(clients,'public')
     for p in clients:
-        close=p.page.locator('dialog[open] [data-room-action="close"]:visible').first
-        if await close.is_visible():await close.click()
+        modal=p.page.locator('dialog[open][data-modal="victory"]')
+        await expect(modal).to_be_visible()
+        await modal.locator('[data-room-action="close"]').first.click()
     await enable_live(clients,'ended')
     await tones_match(clients,all_ids)
     await clients[0].act('rematch',await clients[0].state())

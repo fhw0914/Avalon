@@ -4,7 +4,7 @@ from playwright.async_api import async_playwright, expect
 
 from round_checks import board_geometry, private_card, screenshot
 from table import control, perform, set_language
-from v4_board import take_seat, requests, seats, own_label
+from v4_board import take_seat, requests, seats, own_label, same_seat_race
 from voice_ai import setup_client, start_game, await_phase, release_test_room
 
 
@@ -50,8 +50,10 @@ async def run(url,directory=None,executable=None):
                     await screenshot(page,directory,'v4-ten-mobile',page.locator('.rt-table-panel'))
             await page.set_viewport_size({'width':1440,'height':1000})
             await host.act('settings',settings={'botCount':0,'preset':'recommended','revealSeconds':2})
-            others=await asyncio.gather(*(setup_client(browser,url,i,host.code) for i in range(1,10)))
-            group=[host,*others]
+            guest=await setup_client(browser,url,1,host.code)
+            await same_seat_race(host,guest)
+            others=await asyncio.gather(*(setup_client(browser,url,i,host.code) for i in range(2,10)))
+            group=[host,guest,*others]
             await requests(group,directory)
             before=await host.state()
             order={p['id']:p['seat'] for p in before['players']}

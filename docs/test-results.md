@@ -1,5 +1,12 @@
 # 测试记录 / Verification record
 
+## V4.1 选座、单屏圆桌与真人语音 / Seating, the game screen and live audio
+
+- 服务端测试覆盖两名玩家同时选择同一空位、并发同意与撤回、申请超时、只向当事人显示请求、全员同意后洗牌，以及开局后的座位锁定。Real SQLite tests race competing seat operations and verify the result and its visibility.
+- 四档 AI、5–10 人的 1,152 局模拟独立运行两遍。每遍全部结束，非法操作 0 次，公开 AI 发言 49,079 条。逐局非计时指标两遍一致。[模拟数据 / Simulation](simulation/README.md)
+- 浏览器验收按座位读取实际收到的音频，用各席独有的声音区分双向传输、轮流发言、实际静音和跨房隔离。包含十个 Chromium 席位和跨引擎测试。TURN 专项用两个独立客户端强制使用临时 coturn 中继，核对选中的 ICE 路径和两端解码后的音频。A CI relay test is separate from the public site's infrastructure. The WebKit mobile viewport uses a test audio device. Physical iPhones, carrier networks and home routers require separate on-device verification. [实际音频 / Audio tests](../test/browser/voice_ai.py) · [跨浏览器 / Browser engines](../test/browser/cross_voice.py) · [中继 / Relay test](../test/browser/turn_relay.py)
+- 桌面截图覆盖 1366×768、1440×900、1920×1080。另有手机圆桌、选座、换座确认、本人身份、发言交接、底栏和语音设置的真实界面。The screenshots capture synthetic players in ordinary game sessions. [V4 截图 / Screenshots](https://github.com/fhw0914/Avalon/tree/qa/round-table-v4-evidence/screenshots)
+
 ## V3.0 圆桌与角色互认 / Round table and recognition
 
 角色互认回归覆盖 5–10 席、八种身份、四档 AI 难度、接管和重连。测试分别检查每个席位实际收到的私密字段，并交换观察者无权区分的角色，核对公开视图、AI 推断和发言。普通坏人能认出其他可见队友的具体角色；奥伯伦双向隔离。记录测试检查公开组队票、匿名任务牌总数和私密的湖中仙女查验结果。[身份测试 / Recognition tests](../test/recognition.test.mjs)

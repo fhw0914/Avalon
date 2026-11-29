@@ -65,6 +65,42 @@ async def take_seat(client,number):
     return await perform(client.page,'takeSeat',locator=client.page.locator(f'[data-lobby-seat="{number}"]'))
 
 
+async def same_seat_race(first, second):
+    """Both real room clients select the same displayed empty seat at the same instant."""
+    initial=await first.state()
+    before=seats(initial)
+    target=next(n for n in range(1,initial['settings']['capacity']+1) if n not in before.values())
+    members=(first,second)
+    actions=[]
+    for client in members:
+        await expect(client.page.locator(f'[data-lobby-seat="{target}"]')).to_have_attribute('data-seat-occupant','')
+        def observe(response):
+            if response.request.method=='POST' and response.url.endswith('/action'):
+                if response.request.post_data_json['action']['type']=='takeSeat':actions.append(response)
+        client.page.on('response',observe)
+    now=await first.page.evaluate('Date.now()')
+    async def click(p):
+        return await p.page.evaluate("""([seat,at]) => new Promise(resolve=>{
+          const el=document.querySelector('[data-lobby-seat="'+seat+'"]');
+          setTimeout(()=>{el.click();resolve();},Math.max(0,at-Date.now()));
+        })""",[target,now+600])
+    await asyncio.gather(*(click(p) for p in members))
+    deadline=asyncio.get_running_loop().time()+8
+    while len(actions)<2 and asyncio.get_running_loop().time()<deadline:
+        await asyncio.sleep(.05)
+    assert sum(r.ok for r in actions)==1,[r.status for r in actions]
+    after=seats(await first.state())
+    assert target in after.values() and set(before)==set(after)
+    assert len(set(after.values()))==len(after)
+    assert sum(after[id]!=n for id,n in before.items())==1
+    for client in members:
+        # The losing tab either received SEAT_CHANGED or already saw the occupancy.
+        # A dialog proposing a human swap must never move either seat by itself.
+        modal=client.page.locator('dialog[open][data-modal="askSeatSwap"]')
+        if await modal.is_visible():await modal.locator('[data-room-action="close"]').first.click()
+    print('PASS two independent clients raced for one empty seat, one seat changed.',flush=True)
+
+
 async def requests(group,directory):
     """Two genuine members negotiate. Uninvolved players see no private request."""
     from table import perform,control
