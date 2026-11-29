@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import re
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -115,14 +116,13 @@ async def run(url, screenshots, executable=None):
             await profiles[1].set_offline(True)
             await expect(pages[1].locator('#net-state .reconnect')).to_be_visible()
             await profiles[1].set_offline(False)
-            async with pages[1].expect_response(
-                lambda response: response.request.method == 'GET' and
-                urlsplit(response.url).path.endswith(f'/rooms/{code}/state')
-            ) as refreshed:
-                await pages[1].reload()
-            restored = await (await refreshed.value).json()
-            assert restored['playerId'] == sessions[1]['playerId']
-            assert restored['state']['private']['role'] == roles[sessions[1]['playerId']]
+            await pages[1].reload()
+            mobile_id = sessions[1]['playerId']
+            await expect(pages[1].locator('.rt-seat.own')).to_have_attribute('data-seat-id', mobile_id)
+            await control(pages[1], 'showCard').click()
+            card = pages[1].locator('dialog[open] .rt-character img')
+            await expect(card).to_have_attribute('src', re.compile(r'role-' + roles[mobile_id] + r'\.webp$'))
+            await control(pages[1], 'close').click()
             await set_language(pages[1], 'zh')
             await set_language(pages[1], 'en')
             assert await pages[0].locator('html').get_attribute('lang') != await pages[1].locator('html').get_attribute('lang')
