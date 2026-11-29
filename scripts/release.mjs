@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { crc32, deflateRawSync } from 'node:zlib';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const files = ['.env.example', '.github/workflows/browser.yml', '.github/workflows/pages.yml',
+const files = ['.env.example', '.github/workflows/browser.yml', '.github/workflows/pages.yml', '.github/workflows/publish.yml',
   '.gitignore', '.openai/hosting.json', 'CONTRACT.md', 'LICENSE', 'README.en.md',
   'README.md', 'package.json', 'wrangler.example.jsonc'];
 const allowed = {

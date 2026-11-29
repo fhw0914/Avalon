@@ -1,8 +1,8 @@
 # Avalon · The Round Table
 
-**[Play online](https://avalon-round-table-online.surprisingharp8.chatgpt.site)** · [GitHub repository](https://github.com/fhw0914/Avalon)
+**[Play on GitHub Pages](https://fhw0914.github.io/Avalon/)** · [Alternate game URL](https://avalon-round-table-online.surprisingharp8.chatgpt.site) · [GitHub repository](https://github.com/fhw0914/Avalon)
 
-The Pages workflow defaults to the hosted game API. Select GitHub Actions as the Pages source to use it. To operate your own database, follow the optional Cloudflare setup below and override AVALON_API_ORIGIN.
+The published Pages site has passed live room creation and cross-origin joining. Both entry points share a game backend. Return with the same URL, browser and device to recover your seat.
 
 [简体中文](README.md)
 
@@ -36,28 +36,48 @@ npm start
 
 Open `http://localhost:8787`. The local server uses Node's bundled SQLite, storing data in `.data/avalon.sqlite`. To change the port use `node server/local.mjs --port 9090`. Devices on the same LAN can use the host computer's IP and port when its firewall permits incoming connections. Static-only hosting needs a separately configured API.
 
-## Deploying with GitHub Pages and Cloudflare
+## Updating the running site
 
-You need a writable GitHub repository with permission to enable Pages and a Cloudflare account with permission to create a Worker and D1 database. The browser app uses native ES modules and relative asset URLs. The game authority runs in a separate Worker and uses D1's persistent SQLite storage.
+1. Push frontend, rules and test changes to `main`. **Test and prepare GitHub Pages** runs the Node tests, synchronizes `public/` into the dedicated `gh-pages` branch, and configures the public API origin. It preserves the release branch history and workflows.
+2. It explicitly dispatches **Publish Pages and verify live game** on the `gh-pages` ref, which the repository's `github-pages` environment allows. GitHub registers `.github/workflows/publish.yml` on the default branch and runs the version on `gh-pages`. When modifying release behavior, a maintainer updates the workflow on both branches. Ordinary frontend changes need only a push to `main`.
+3. After publication, the live check visits the actual Pages URL returned by GitHub, completes a game with five isolated Chromium profiles, rematches, and releases its synthetic seats. Actions records the run and screenshots. To retry the release and verification alone, manually run **Publish Pages and verify live game** with `gh-pages` selected.
 
-1. Add the source to a fresh GitHub repository such as `avalon-online` with `main` as its default branch. GitHub Free provides Pages for public repositories.
-2. From the repository directory, sign in and create a dedicated database. Choose fresh names for the database and Worker if either name is already in use.
+## Bootstrapping another repository
+
+1. Add the complete source to `main` and enable Actions. GitHub Free offers Pages for public repositories. The default API is the project's existing public backend. For separate hosting and room ownership, deploy a dedicated Worker using the instructions below and set the `AVALON_API_ORIGIN` repository variable under **Settings → Secrets and variables → Actions → Variables**.
+2. Use a maintainer account that can commit workflows to create the dedicated `gh-pages` branch. Its root needs the contents of `public/`, `.nojekyll` and the exact `.github/workflows/publish.yml` from `main`. For a new repository without this branch, run the following commands in a clean `main` checkout.
+
+   ```sh
+   git worktree add --orphan -b gh-pages ../avalon-pages
+   cp -R public/. ../avalon-pages/
+   mkdir -p ../avalon-pages/.github/workflows
+   cp .github/workflows/publish.yml ../avalon-pages/.github/workflows/
+   touch ../avalon-pages/.nojekyll
+   git -C ../avalon-pages add .
+   git -C ../avalon-pages commit -m "Initialize Pages release branch"
+   git -C ../avalon-pages push -u origin gh-pages
+   ```
+
+3. Check **Settings → Pages**. The running project uses the root of `gh-pages` as its publishing branch. If publishing has not been enabled for your new repository, select **Deploy from a branch → gh-pages → /(root) → Save**. When restricting deployments in the `github-pages` environment, allow `gh-pages`. Repository/organization Actions settings and branch rules must permit the workflow to update this dedicated branch and dispatch another workflow.
+4. Manually run **Test and prepare GitHub Pages** on `main` once. The subsequent **Publish Pages and verify live game** run returns the deployed URL and browser results. Future pushes to `main` handle release automatically.
+
+## Optional: hosting your own API and database
+
+1. Use a Cloudflare account with permissions to create a Worker and D1 database. Choose dedicated resource names if the examples are already used in your account.
 
    ```sh
    npx wrangler@4 login
    npx wrangler@4 d1 create avalon-rooms
    ```
 
-3. Copy `wrangler.example.jsonc` to `wrangler.jsonc`. Enter the returned database ID, keep the binding name `DB`, and set `ALLOWED_ORIGINS` to the exact Pages HTTPS origin, e.g. `https://YOUR-GITHUB-NAME.github.io`, without a repository path or trailing slash. Use your actual origin if using a custom domain. Set a unique Worker name in the same config.
+2. Copy `wrangler.example.jsonc` to `wrangler.jsonc`, enter the database ID, keep the `DB` binding, and set `ALLOWED_ORIGINS` to your Pages HTTPS origin (e.g. `https://YOUR-GITHUB-NAME.github.io`) without a repository path or trailing slash.
 
    ```sh
    npx wrangler@4 d1 migrations apply avalon-rooms --remote --config wrangler.jsonc
    npx wrangler@4 deploy --config wrangler.jsonc
    ```
 
-4. In the repository's **Settings → Secrets and variables → Actions → Variables**, set `AVALON_API_ORIGIN` to the deployed Worker's public HTTPS origin, e.g. `https://avalon-online-api.YOUR-SUBDOMAIN.workers.dev`. This value is a browser-visible URL. Keep API tokens and database credentials out of the front end.
-5. Select **Settings → Pages → Source → GitHub Actions**. Push to `main` or manually run **Actions → Test and deploy GitHub Pages**. The workflow runs tests and publishes the contents of `public/` with the API origin. The deploy job returns your URL, usually `https://YOUR-GITHUB-NAME.github.io/avalon-online/`.
-6. Open the published URL in two independent browsers and verify room creation, joining and chat, then invite the remaining players. An origin error indicates a mismatch between the site's origin and the Worker's allowlist. A missing-table error points to a missing migration or incorrect database binding.
+3. Set `AVALON_API_ORIGIN` to the new Worker's public HTTPS origin and rerun the preparation workflow on `main`. This browser-visible URL must not contain credentials. Pages serves static files; the Worker validates commands and D1 holds game state.
 
 ## Maintenance
 

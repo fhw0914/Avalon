@@ -1,8 +1,8 @@
 # 阿瓦隆 · 圆桌议会
 
-**[立即进入游戏](https://avalon-round-table-online.surprisingharp8.chatgpt.site)** · [GitHub 仓库](https://github.com/fhw0914/Avalon)
+**[进入阿瓦隆 · GitHub Pages](https://fhw0914.github.io/Avalon/)** · [备用游戏入口](https://avalon-round-table-online.surprisingharp8.chatgpt.site) · [GitHub 仓库](https://github.com/fhw0914/Avalon)
 
-这个仓库的 Pages 工作流已配好可直接使用的联机后端。在仓库设置中选定 GitHub Actions 作为 Pages 来源即可使用默认后端；只有需要自己运营数据库时才需执行下文的 Cloudflare 配置。
+Pages 已上线并通过在线创建房间、跨来源加入房间的实测。两个网址共用同一游戏后端。恢复原有座位时请使用原来的网址、浏览器与设备。
 
 [English README](README.en.md)
 
@@ -41,28 +41,48 @@ npm start
 | 语言 | 界面、规则与系统事件按本机语言显示。昵称和聊天保留玩家输入的原文 |
 | 扩展范围 | 当前支持经典版与上述两个变体。跨游戏的剧情牌扩展未实现 |
 
-## 部署至自己的 GitHub Pages 与 Cloudflare
+## 运行中的仓库如何发布
 
-需要目标 GitHub 仓库的写权限、启用 Pages 的权限，以及可以创建 D1 和 Workers 的 Cloudflare 账号。下面使用新的专用资源，无需配置 Supabase。前端使用原生 ES 模块便于从任意 Pages 子路径加载。Worker 和 D1 集中验证并保存每一局，静态前端可单独更新。
+1. 在 `main` 修改前端和测试并推送。**Test and prepare GitHub Pages** 运行规则与 API 测试，再将 `public/` 同步至专用发布分支 `gh-pages`，写入 API 来源。已有工作流和 Git 历史保留。
+2. 工作流在 `gh-pages` 上显式触发 **Publish Pages and verify live game**，以满足 `github-pages` 环境的分支限制。GitHub 在默认分支登记该工作流，并执行 `gh-pages` 上的版本。若修改发布逻辑，维护者应同步更新两个分支中的工作流。普通前端更新只需提交到 `main`。
+3. 发布完成后工作流访问 GitHub 返回的正式 Pages 网址，使用五个独立 Chromium 会话创建一局测试房，完成刺杀、再开一局并退出所有测试席位。**Actions** 中可以查看运行记录和截图。若仅需重跑部署或线上验收，手动运行 **Publish Pages and verify live game**，分支选择 `gh-pages`。
 
-1. 将源码放入一个空的 GitHub 仓库（如 `avalon-online`），默认分支设为 `main`。GitHub Free 的 Pages 使用公开仓库。游戏运行数据和本地登录信息已在 `.gitignore` 中排除。
-2. 在源码目录登录 Cloudflare 并创建独立数据库。若当前账号已有同名资源，请在配置与命令中换用新的专用名称。
+## 在新仓库启用 Pages
+
+1. 上传完整源码至 `main`，启用 Actions。GitHub Free 可在公开仓库使用 Pages。默认使用本项目已上线的后端；如需要独立运营房间数据，先按下节部署自己的 Worker，然后在 **Settings → Secrets and variables → Actions → Variables** 设置公开的 `AVALON_API_ORIGIN`。
+2. 以具有工作流写入权限的维护者身份，建立专用 `gh-pages` 分支。首次提交包含 `public/` 中的网页文件（置于该分支根目录）、`.nojekyll`，以及从 `main` 复制的 `.github/workflows/publish.yml`。可使用下列命令从干净的 `main` 检出目录初始化新的发布分支；仅用于目标仓库尚无该分支的情况。
+
+   ```sh
+   git worktree add --orphan -b gh-pages ../avalon-pages
+   cp -R public/. ../avalon-pages/
+   mkdir -p ../avalon-pages/.github/workflows
+   cp .github/workflows/publish.yml ../avalon-pages/.github/workflows/
+   touch ../avalon-pages/.nojekyll
+   git -C ../avalon-pages add .
+   git -C ../avalon-pages commit -m "Initialize Pages release branch"
+   git -C ../avalon-pages push -u origin gh-pages
+   ```
+
+3. 在 **Settings → Pages** 检查发布来源已启用。此项目使用 `gh-pages` 的根目录作为发布分支。若新仓库尚未启用，请选 **Deploy from a branch → gh-pages → /(root) → Save**。当 `github-pages` 环境限制可发布分支时，允许 `gh-pages`。仓库/组织的 Actions 与分支规则应允许工作流写入该专用分支并触发另一个工作流。
+4. 在 **Actions → Test and prepare GitHub Pages → Run workflow** 选择 `main`。随后打开 **Publish Pages and verify live game** 的结果查看正式网址和线上验收。以后每次推送 `main` 都会自动更新。
+
+## 可选：使用自己的数据库和 API
+
+1. 在源码目录登录有权限的 Cloudflare 账号并创建本项目专用数据库。如同名资源已存在，使用新名称。
 
    ```sh
    npx wrangler@4 login
    npx wrangler@4 d1 create avalon-rooms
    ```
 
-3. 将 `wrangler.example.jsonc` 复制为 `wrangler.jsonc`。写入上一步返回的数据库 ID，保留绑定名 `DB`。将 `ALLOWED_ORIGINS` 设置为 Pages 的 HTTPS 来源，例如 `https://你的用户名.github.io`，不含仓库路径、结尾斜杠。自定义域名使用该域名的 HTTPS 来源。Worker 名称也应在账号内唯一。
+2. 将 `wrangler.example.jsonc` 复制为 `wrangler.jsonc`，写入返回的数据库 ID，保留绑定名 `DB`。将 `ALLOWED_ORIGINS` 设为前端的 HTTPS 来源（例如 `https://你的用户名.github.io`）。域名后不加仓库路径或斜杠。
 
    ```sh
    npx wrangler@4 d1 migrations apply avalon-rooms --remote --config wrangler.jsonc
    npx wrangler@4 deploy --config wrangler.jsonc
    ```
 
-4. 在 GitHub 仓库的 **Settings → Secrets and variables → Actions → Variables** 添加 `AVALON_API_ORIGIN`，值为刚部署的 Worker 的 HTTPS 来源，例如 `https://avalon-online-api.YOUR-SUBDOMAIN.workers.dev`。此项是公开网络地址。部署令牌只用于对应平台的授权流程，切勿填入这个变量。
-5. 在 **Settings → Pages → Source** 选择 **GitHub Actions**。向 `main` 推送，或在 **Actions → Test and deploy GitHub Pages → Run workflow** 手动运行。工作流运行测试，将 `public/` 与该后端地址一起打包，发布到部署任务返回的网址；通常为 `https://用户名.github.io/avalon-online/`。
-6. 用两个独立浏览器打开该 Pages 链接，测试创建、加入、双向聊天，再邀请其余玩家。创建请求应访问配置的 Worker；若返回来源错误，核对最终访问域名及 Worker 的 `ALLOWED_ORIGINS`。若提示缺少数据表，核对远程数据库 ID 与已执行的迁移。
+3. 将部署返回的 Worker HTTPS 来源填写为 GitHub 仓库变量 `AVALON_API_ORIGIN`，重新运行 `main` 的准备工作流。该变量是公开地址，不应包含部署令牌或数据库凭证。静态页面由 Pages 分发，服务端授权、身份和房间状态保存在 Worker 与 D1。
 
 ## 结构、测试与维护
 

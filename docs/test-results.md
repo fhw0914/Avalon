@@ -20,4 +20,6 @@
 
 Five browser clients with independent seat credentials and storage completed a full UI match in the managed preview. Both desktop and 390 px layouts, room-code and invite joining, chat, role reveal, language switching, refresh recovery, voting, quest resolution, assassination and rematch passed. See the [browser test instructions](../test/browser/README.md).
 
-独立 Chromium 配置文件的 Playwright 脚本另由 GitHub Actions 执行。此环境未提供该脚本所需的本地浏览器二进制文件，尚无该工作流的运行结果。Physical-device and five-browser-profile CI checks are separate from the five-client browser run above.
+GitHub Actions 的 **Browser acceptance** 已成功运行五个相互隔离的 Chromium 浏览器会话。它在临时数据库上验证桌面、手机视口和中英文切换，使用实际界面走完五人局。正式 GitHub Pages 网址也已验证创建房间和通过独立会话跨来源加入。每次发布后，**Publish Pages and verify live game** 会另外对正式网址执行完整的五人验收。结果与截图以该次运行记录为准。未在五台真实手机上同时测试。
+
+The **Browser acceptance** workflow passed with five independent Chromium profiles against the ephemeral test server. Production Pages room creation and cross-origin joining also passed. **Publish Pages and verify live game** separately runs a full match against each published release and records that run's result and screenshots. [GitHub Actions](https://github.com/fhw0914/Avalon/actions) · [Production site](https://fhw0914.github.io/Avalon/)

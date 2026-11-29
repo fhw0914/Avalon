@@ -1,58 +1,67 @@
-name: Test and deploy GitHub Pages
+name: Test and prepare GitHub Pages
 on:
   push:
     branches: [main]
   workflow_dispatch:
-permissions:
-  contents: read
+permissions: {}
 concurrency:
-  group: avalon-pages
+  group: avalon-pages-prepare
   cancel-in-progress: false
 jobs:
-  build:
+  test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-      pages: read
-    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Run rules and API tests
-        run: npm test
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-      - name: Prepare browser assets
+      - run: npm test
+  sync:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: release
+      - name: Sync static files without changing branch history or workflows
         env:
           API_ORIGIN: ${{ vars.AVALON_API_ORIGIN || 'https://avalon-round-table-online.surprisingharp8.chatgpt.site' }}
         run: |
-          mkdir -p _site
-          cp -R public/. _site/
+          rsync -a --delete --exclude='/.git/' --exclude='/.github/' source/public/ release/
           node --input-type=module <<'JS'
-          import {writeFileSync} from 'node:fs';
+          import { writeFileSync } from 'node:fs';
           const origin = new URL(process.env.API_ORIGIN);
           if (origin.protocol !== 'https:' || origin.username || origin.password ||
-              origin.pathname !== '/' || origin.search || origin.hash) {
-            throw new Error('Set the repository variable AVALON_API_ORIGIN to the HTTPS origin of the deployed API.');
-          }
-          writeFileSync('_site/config.js', 'window.AVALON_API = ' + JSON.stringify(origin.origin) + ';\n');
+              origin.pathname !== '/' || origin.search || origin.hash) throw Error('AVALON_API_ORIGIN must be an HTTPS origin.');
+          writeFileSync('release/config.js', 'window.AVALON_API = ' + JSON.stringify(origin.origin) + ';\n');
           JS
-          touch _site/.nojekyll
-          test -f _site/index.html
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: _site
-  deploy:
-    needs: build
+          touch release/.nojekyll
+          test -f release/index.html
+          git -C release add --all
+          if ! git -C release diff --cached --quiet; then
+            git -C release -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Publish frontend from $GITHUB_SHA"
+            git -C release push origin HEAD:refs/heads/gh-pages
+          fi
+  dispatch:
+    needs: sync
     runs-on: ubuntu-latest
     permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      actions: write
     steps:
-      - name: Publish
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Launch the Pages deployment on the authorized branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh workflow run publish.yml --repo "$REPO" --ref gh-pages

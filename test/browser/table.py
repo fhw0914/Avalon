@@ -154,6 +154,12 @@ async def run(url, screenshots, executable=None):
             await capture(pages[0], screenshots, 'final-reveal')
             state = await perform(pages[0], 'rematch')
             assert state['phase'] == 'lobby' and state['revealed'] is None
+            # Only these five synthetic seats exist in this room. The last lobby
+            # departure removes the room from the database.
+            for page in reversed(pages):
+                await expect(control(page, 'ready')).to_be_visible()
+                await control(page, 'leave').click()
+                await perform(page, 'doLeave', 'leave')
             print('PASS: five browser profiles; desktop/mobile; invite/code; language; reload; concurrent votes; three Quests; assassination; rematch.')
         finally:
             await browser.close()
