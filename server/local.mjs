@@ -44,6 +44,7 @@ export function openLocalDatabase(filename) {
       return { bind(...args) {
         return {
           async first() { return statement.get(...args) ?? null; },
+          async all() { return { results:statement.all(...args) }; },
           async run() { return { meta: { changes: statement.run(...args).changes } }; }
         };
       }};
@@ -77,7 +78,8 @@ export function createLocalServer({
   databasePath = process.env.AVALON_DB || path.join(root, '.data/avalon.sqlite'),
   publicPath = path.join(root, 'public'),
   browserQA = false,
-  allowedOrigins = process.env.ALLOWED_ORIGINS || ''
+  allowedOrigins = process.env.ALLOWED_ORIGINS || '',
+  voiceEnv = {STUN_URLS:process.env.STUN_URLS, TURN_URLS:process.env.TURN_URLS, TURN_SHARED_SECRET:process.env.TURN_SHARED_SECRET}
 } = {}) {
   const db = openLocalDatabase(databasePath);
   const server = createServer(async (req, res) => {
@@ -108,7 +110,7 @@ export function createLocalServer({
         headers, method: req.method, duplex: 'half',
         body: ['GET','HEAD','OPTIONS'].includes(req.method) ? undefined : Readable.toWeb(req)
       });
-      const result = await handleApi(request, { DB: db, ALLOWED_ORIGINS: allowedOrigins });
+      const result = await handleApi(request, { ...voiceEnv, DB: db, ALLOWED_ORIGINS: allowedOrigins });
       res.writeHead(result.status, Object.fromEntries(result.headers)).end(Buffer.from(await result.arrayBuffer()));
     } catch {
       if (!res.headersSent) res.writeHead(400);

@@ -1,7 +1,8 @@
 import {icon} from './icons.js';
 import {translate} from './strings.js';
 import {roleCatalog, openGuide, updateGuideLanguage} from './guide.js';
-import {renderRoom} from './play.js';
+import {renderRoom, clearRoomMedia} from './play.js';
+import {mountVoice, disconnectVoice} from './voice.js';
 
 const byId = id => document.getElementById(id);
 const main = byId('main'), dialog = byId('entry');
@@ -132,7 +133,14 @@ function showRestore() {
   main.innerHTML='<section class="restore-panel"><h2>'+t(showingOffline?'offline':'restoring')+'</h2><div class="restore-actions"><button class="outline-btn" id="restore-back">'+t('back')+'</button>'+(showingOffline?'<button class="brass-btn" id="restore-retry">'+t('retry')+'</button>':'')+'</div></section>';
   byId('restore-back').onclick=()=>detach(false);const retry=byId('restore-retry');if(retry)retry.onclick=()=>refresh();
 }
+function closeMedia() {
+  disconnectVoice();
+  const room=byId('room-root');
+  if(room)clearRoomMedia(room);
+}
+window.addEventListener('pagehide',closeMedia);
 function resume(seat,data) {
+  if(session && session!==seat)closeMedia();
   session=seat;view=null;revision=-1;delay=0;showingOffline=false;
   store.set('active',seat.code);store.remove('reserve');roomUrl(seat.code);clearTimeout(pollTimer);
   if(data) {accept(data);schedule();} else {showRestore();refresh();}
@@ -146,7 +154,13 @@ function paintRoom() {
   byId('footer').hidden=true;
   if(!byId('room-root')) main.innerHTML='<div id="net-state" role="status"></div><div id="room-root"></div>';
   byId('net-state').innerHTML=showingOffline?'<div class="reconnect">'+t('offline')+'</div>':'';
-  renderRoom(byId('room-root'),view,{lang,act,leave,rules:()=>guide(),toast,refresh,session,settings:{}});
+  const active=session;
+  const voiceRequest=(path,options={})=>{
+    if(session!==active || path!=='/api/rooms/'+active.code+'/voice')return Promise.reject(new Error('ACCESS'));
+    return request(path,{...options,token:active.token});
+  };
+  renderRoom(byId('room-root'),view,{lang,act,leave,rules:()=>guide(),toast,refresh,session,settings:{},
+    mountVoice,voiceRequest,offline:showingOffline});
 }
 function accept(data) {
   if(!session||data.code!==session.code||data.playerId!==session.playerId||data.revision<revision||!data.state)return;
@@ -174,6 +188,7 @@ async function refresh() {
   } finally {if(session===active)schedule();}
 }
 function detach(forgetSeat) {
+  closeMedia();
   if(session) {
     if(forgetSeat){store.remove(seatKey(session.code));if(store.get('reserve')===session.code)store.remove('reserve');}
     else store.set('reserve',session.code);

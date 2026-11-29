@@ -1,3 +1,5 @@
+import { handleVoice } from './voice.mjs';
+import {advanceBots} from './bots.mjs';
 import { createRoom, joinRoom, applyAction, viewRoom, touchPlayer } from './game.mjs';
 
 const ROOM_TTL = 7 * 24 * 60 * 60 * 1000;
@@ -49,9 +51,9 @@ function corsHeaders(request, env) {
   };
 }
 
-async function readJson(request) {
+async function readJson(request, limit = MAX_BODY) {
   if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json' ||
-      Number(request.headers.get('Content-Length')) > MAX_BODY || !request.body) fail('BAD_INPUT');
+      Number(request.headers.get('Content-Length')) > limit || !request.body) fail('BAD_INPUT');
   const reader = request.body.getReader();
   const chunks = [];
   let size = 0;
@@ -60,7 +62,7 @@ async function readJson(request) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > MAX_BODY) {
+      if (size > limit) {
         await reader.cancel();
         fail('BAD_INPUT');
       }
@@ -180,8 +182,10 @@ async function roomOperation(db, request, code, op, body) {
       id = session.id;
       const player = room.players.find(p => p.id === id);
       if (op === 'state') {
-        if (now - player.lastSeenAt < HEARTBEAT_INTERVAL) return visible(room, id, row.revision, now);
-        touchPlayer(room, id, now);
+        const heartbeat = player.botControlled || player.lastSeenAt === null || now - player.lastSeenAt >= HEARTBEAT_INTERVAL;
+        if (heartbeat) touchPlayer(room,id,now);
+        const progressed = advanceBots(room,now);
+        if (!heartbeat && !progressed) return visible(room,id,row.revision,now);
       } else {
         if (session.recent.includes(body.requestId)) return visible(room, id, row.revision, now);
         touchPlayer(room, id, now);
@@ -216,14 +220,15 @@ export async function handleApi(request, env) {
     headers = corsHeaders(request, env);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
     const path = new URL(request.url).pathname;
-    const match = /^\/api\/rooms\/(\d{6})\/(join|state|action)$/.exec(path);
+    const match = /^\/api\/rooms\/(\d{6})\/(join|state|action|voice)$/.exec(path);
     if (path !== '/api/rooms' && !match) fail('ROOM_NOT_FOUND');
     const op = match?.[2] || 'create';
     if (request.method !== (op === 'state' ? 'GET' : 'POST')) fail('METHOD');
-    const body = op === 'state' ? null : await readJson(request);
+    const body = op === 'state' ? null : await readJson(request, op === 'voice' ? 120 * 1024 : MAX_BODY);
     if (!env.DB) fail('UNAVAILABLE');
     // Force fresh reads if the operator enabled D1 read replicas.
     const db = env.DB.withSession ? env.DB.withSession('first-primary') : env.DB;
+    if (op === 'voice') return json(await handleVoice(db,env,match[1],await readKey(request),body), headers);
     const output = op === 'create'
       ? await create(db, request, body)
       : await roomOperation(db, request, match[1], op, body);

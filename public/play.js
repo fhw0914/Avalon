@@ -1,5 +1,6 @@
 import {roomText} from './play-i18n.js';
 import {translate} from './strings.js';
+import {canDictate, createRoomSpeech} from './room-speech.js';
 
 const shapes = {
  shield:'<path d="M12 2.5 20 6v6c0 4.7-4.5 7.8-8 9.5C8.5 19.8 4 16.7 4 12V6Z"/>',
@@ -30,6 +31,13 @@ const esc=(s)=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':
 const roman=['Ⅰ','Ⅱ','Ⅲ','Ⅳ','Ⅴ'];
 const special=['percival','morgana','mordred','oberon'];
 const roles=['merlin','percival','loyal','assassin','morgana','mordred','oberon','minion'];
+const botDifficulties = ['easy', 'normal', 'hard', 'expert'];
+const botPersonalities = ['random', 'analytical', 'aggressive', 'cautious', 'sociable', 'unpredictable'];
+const botDefaults = {
+  botCount: 0, botDifficulty: 'normal', botPersonality: 'random', botSpeed: 'standard',
+  botSpeech: 'text', takeover: false, takeoverSeconds: 60,
+  voiceEnabled: true, voiceMode: 'free', voiceDuringVote: false, voiceTurnSeconds: 45
+};
 const marks=['uncertain','trusted','suspicious','maybeMerlin','maybeEvil'];
 const states=new WeakMap();
 function read(key,fallback) {try{return JSON.parse(localStorage.getItem(key))??fallback}catch{return fallback}}
@@ -87,6 +95,11 @@ function questTrack(s){
    return '<div class="rt-q '+(result?state:current?'current':'')+'" aria-label="'+esc(tip)+'" title="'+esc(tip)+'"><span class="rt-q-id">'+(result?icon(result.success?'check':'cross',15):roman[idx])+'</span><span class="rt-q-name">'+esc(t('quest',{n:q}))+'</span><span class="rt-q-meta">'+(result?esc(t(state)):icon('users',13)+' '+n)+(q===4&&v.settings.capacity>=7?' <abbr title="'+esc(t('twoFail'))+'">✦</abbr>':'')+'</span></div>';
  }).join('')+'</div></section>';
 }
+function botBadge(s,p){
+ if(!p.isBot&&!p.botControlled)return '';
+ const label=s.t(p.botControlled?'botControlled':'bot');
+ return '<span class="rt-bot-badge'+(p.botControlled?' managed':'')+'">'+esc(label)+'</span>';
+}
 function table(s){
  const {v,t}=s, n=v.settings.capacity, isLobby=v.phase==='lobby', draft=v.phase==='propose'&&v.leaderId===v.me;
  const footer=isLobby?t('memberCount',{n:v.players.length,total:n}):t('nowLeader',{name:playerName(s,v.leaderId)});
@@ -94,10 +107,10 @@ function table(s){
    const p=v.players[i], a=(i/n)*2*Math.PI-Math.PI/2,x=(50+40*Math.cos(a)).toFixed(3),y=(50+38*Math.sin(a)).toFixed(3);
    if(!p)return '<div class="rt-seat empty" style="--x:'+x+'%;--y:'+y+'%"><span class="rt-avatar">'+icon('user',18)+'</span><span>'+esc(t('empty'))+'</span></div>';
    const inTeam=v.team.includes(p.id), own=v.me===p.id, lead=v.leaderId===p.id, host=v.hostId===p.id;
-   const label=[t('sit',{n:p.seat}),p.name,own?t('you'):'',host?t('host'):'',lead?t('leader'):'',t(p.online?'online':'offline'),inTeam?t('member'):''].filter(Boolean).join(' · ');
-   const status=!p.online?'offline':isLobby?(p.ready?'ready':'notReady'):v.phase==='vote'&&p.voted?'voted':v.phase==='reveal'&&p.confirmed?'confirmed':inTeam?'member':lead?'leader':own?'you':'';
+   const label=[t('sit',{n:p.seat}),p.name,own?t('you'):'',host?t('host'):'',lead?t('leader'):'',t(p.online?'online':'offline'),inTeam?t('member'):'',p.isBot?t('aiPlayers'):p.botControlled?t('botControlled'):''].filter(Boolean).join(' · ');
+   const status=p.botControlled?'botControlled':!p.online?'offline':isLobby?(p.ready?'ready':'notReady'):v.phase==='vote'&&p.voted?'voted':v.phase==='reveal'&&p.confirmed?'confirmed':inTeam?'member':lead?'leader':own?'you':'';
    const element=draft?'button':'div';
-   return '<'+element+(draft?' type="button" aria-pressed="'+inTeam+'" '+(s.busy?'disabled ':''):' ')+'class="rt-seat occupied '+(own?'own ':'')+(inTeam?'in-team ':'')+(lead?'leader ':'')+(!p.online?'away':'')+'" data-seat-id="'+esc(p.id)+'" style="--x:'+x+'%;--y:'+y+'%" title="'+esc(label)+'" aria-label="'+esc(label)+'"><span class="rt-avatar-wrap">'+avatar(s,p)+(lead||(host&&isLobby)?'<i class="rt-crown">'+icon('crown',13)+'</i>':'')+(inTeam?'<i class="rt-member">'+icon('check',11)+'</i>':'')+(v.ladyId===p.id?'<i class="rt-lady">'+icon('water',11)+'</i>':'')+'</span><strong>'+esc(p.name)+(own?' <small>· '+esc(t('you'))+'</small>':'')+'</strong><small class="rt-seat-state '+(p.ready&&isLobby?'ready':'')+'">'+(status?esc(t(status)):'&nbsp;')+'</small></'+element+'>';
+   return '<'+element+(draft?' type="button" aria-pressed="'+inTeam+'" '+(s.busy?'disabled ':''):' ')+'class="rt-seat occupied '+(own?'own ':'')+(inTeam?'in-team ':'')+(lead?'leader ':'')+(!p.online?'away':'')+'" data-seat-id="'+esc(p.id)+'" style="--x:'+x+'%;--y:'+y+'%" title="'+esc(label)+'" aria-label="'+esc(label)+'"><span class="rt-avatar-wrap">'+avatar(s,p)+(lead||(host&&isLobby)?'<i class="rt-crown">'+icon('crown',13)+'</i>':'')+(inTeam?'<i class="rt-member">'+icon('check',11)+'</i>':'')+(v.ladyId===p.id?'<i class="rt-lady">'+icon('water',11)+'</i>':'')+(p.isBot?botBadge(s,p):'')+'</span><strong>'+esc(p.name)+(own?' <small>· '+esc(t('you'))+'</small>':'')+'</strong><small class="rt-seat-state '+(p.ready&&isLobby?'ready':'')+'">'+(status?esc(t(status)):'&nbsp;')+'</small></'+element+'>';
  }).join('')+'</div>'+(isLobby?'':'<div class="rt-track-veto"><span>'+esc(t('rejection'))+'</span><div aria-label="'+v.rejections+'/5">'+Array.from({length:5},(_,i)=>'<i class="'+(i<v.rejections?'filled':'')+'"></i>').join('')+'</div><b>'+v.rejections+'/5</b></div>')+(v.ladyId?'<div class="rt-lady-label">'+icon('water',14)+esc(t('ladyHolder'))+' · '+esc(playerName(s,v.ladyId))+'</div>':'')+'</section>';
 }
 function teamSummary(s){
@@ -108,6 +121,14 @@ function lobbyAction(s){
  const {v,t}=s, ready=count(v.players,p=>p.ready), n=v.settings.capacity, me=v.players.find(p=>p.id===v.me);
  const full=v.players.length===n, all=ready===n, host=v.hostId===v.me;
  return '<div class="rt-stage-head">'+icon('crown',27)+'<h3>'+esc(t('lobby'))+'</h3></div><p>'+esc(!full?t('waitFull',{n:n-v.players.length}):all?t('canStart'):t('waitReady',{n:n-ready}))+'</p><div class="rt-meter"><i style="width:'+(ready/n*100)+'%"></i></div><div class="rt-mini-label">'+esc(t('readyCount',{n:ready,total:n}))+'</div><div class="rt-actions">'+btn('ready',t(me.ready?'unready':'readyButton'),'check',me.ready?'secondary':'primary')+(host?btn('start',t('start'),'swords','primary',!all):'')+'</div>';
+}
+function botLobby(s){
+ const {v,t}=s;
+ const humans=v.players.filter(p=>!p.isBot).length;
+ const bots=v.players.length-humans;
+ const open=v.settings.capacity-v.players.length;
+ return '<div class="rt-bot-lobby"><div><b>'+esc(t('aiPlayers'))+'</b><small>'+esc(t('humanBotCount',{h:humans,b:bots}))+'</small></div>'
+   +(open>0&&v.me===v.hostId?btn('fillBots',t('fillBots'),'users'):'')+'</div>';
 }
 function privateRole(s){
  const {v,t}=s,p=v.private,role=p.role,known=p.known||[], kind=role==='merlin'?'knownEvil':role==='percival'?'candidates':'fellowEvil';
@@ -121,7 +142,7 @@ function stage(s){
  const text=(key,params)=>'<p>'+esc(t(key,params))+'</p>';
  const status=(key,params)=>'<div class="rt-status">'+icon('clock',15)+esc(t(key,params))+'</div>';
  const selectTarget=(ids)=>'<label class="rt-field">'+esc(t('chooseTarget'))+'<select data-room-input="target">'+option('','—',!s.target)+ids.map(id=>option(id,playerName(s,id),s.target===id)).join('')+'</select></label>';
- if(v.phase==='lobby')return '<section class="rt-panel rt-action">'+lobbyAction(s)+'</section>';
+ if(v.phase==='lobby')return '<section class="rt-panel rt-action">'+lobbyAction(s)+botLobby(s)+'</section>';
  if(v.phase==='reveal'){
    body=text('identityWaiting')+status('awaitingReveal',{n:count(v.players,x=>x.confirmed),total:v.players.length})+btn('showCard',t('showCard'),'eye','primary')+(me.confirmed?tag(t('confirmed'),'good'):'');
  }else if(v.phase==='propose'){
@@ -163,8 +184,17 @@ function journals(s){
  if(s.tab==='chat'){
    content='<div class="rt-chat-list" data-room-scroll="chat" role="log" aria-label="'+esc(t('chat'))+'">'+(v.chat.length?v.chat.map(m=>{
      if(m.event)return '<div class="rt-sys-line">'+icon('flag',13)+'<span>'+esc(eventText(s,m))+'</span></div>';
-     return '<div class="rt-chat-line"><header><strong>'+esc(playerName(s,m.playerId))+'</strong><time>'+esc(prettyTime(s,m.at))+'</time></header><p>'+esc(m.text)+'</p></div>';
+     const author=v.players.find(p=>p.id===m.playerId);
+     const label=m.botSpeech?botBadge(s,author?.isBot?author:{botControlled:true}):'';
+     const channel=m.channel==='evil'?tag(t('evilChannel'),'evil'):'';
+     return '<div class="rt-chat-line"><header><strong>'+esc(playerName(s,m.playerId))+label+channel+'</strong><time>'+esc(prettyTime(s,m.at))+'</time></header><p>'+esc(m.bilingual?.[s.ctx.lang]??m.text)+'</p></div>';
    }).join(''):'<p class="rt-muted">'+esc(t('noMessages'))+'</p>')+'</div><form class="rt-chat-compose" data-room-form="chat"><input type="text" autocomplete="off" maxlength="500" data-room-input="chat" aria-label="'+esc(t('chat'))+'" placeholder="'+esc(t('say'))+'" value="'+esc(s.chatDraft)+'"><button class="rt-btn rt-primary" type="submit" data-room-action="send">'+icon('send',17)+esc(t('send'))+'</button></form>';
+   if(v.phase==='assassinate'&&v.private.faction==='evil'){
+     content=settingsRow(s,'chatChannel','chatAudience',['evil','public'].map(k=>option(k,t(k==='evil'?'privateChannel':'destPublic'),k===s.chatChannel)).join(''))+content;
+   }
+   if(v.settings.botSpeech==='interactive' && allowDictation(s)){
+     content+='<div class="rt-speech-bar">'+(s.speech.supportsDictation?btn('dictate',t('dictate'),'chat'):'<small>'+esc(t('dictUnavailable'))+'</small>')+'</div>';
+   }
  }else if(s.tab==='history'){
    content='<div class="rt-journal-scroll" data-room-scroll="journal">'+(v.history.length?[...v.history].reverse().map((h,i)=>{
      const res=h.approved?v.results.find(r=>r.quest===h.quest):null,y=count(Object.values(h.votes),Boolean);
@@ -176,9 +206,66 @@ function journals(s){
  }
  return '<section class="rt-panel rt-journal"><div class="rt-tabs" role="tablist">'+['chat','history','notes'].map((tab,i)=>'<button type="button" role="tab" aria-selected="'+(tab===s.tab)+'" class="'+(s.tab===tab?'active':'')+'" data-room-tab="'+tab+'">'+icon(['chat','chatHistory','notes'][i],17)+esc(t(tab))+'</button>').join('')+'</div><div role="tabpanel">'+content+'</div></section>';
 }
+function selectKeys(s,key,label,keys,value){
+ return settingsRow(s,key,label,keys.map(k=>option(k,s.t(k),k===value)).join(''));
+}
+function numberField(s,key,label,value,min,max){
+ return '<label class="rt-field">'+esc(s.t(label))+'<input type="number" min="'+min+'" max="'+max+'" step="1" data-room-input="'+key+'" value="'+esc(value)+'"></label>';
+}
+function allowDictation(s) {
+ return canDictate(s.v) && !s.ctx.offline && s.lastFresh+7000>Date.now() && !document.hidden;
+}
 function settingsPanel(s){
  const {v,t}=s,f=s.form;
- return settingsRow(s,'capacity','capacity',[5,6,7,8,9,10].filter(n=>n>=v.players.length).map(n=>option(n,t('people',{n}),n===f.capacity)).join(''))+settingsRow(s,'preset','preset',['basic','recommended','custom'].map(k=>option(k,t(k),k===f.preset)).join(''))+(f.preset==='custom'?'<fieldset class="rt-custom"><legend>'+esc(t('optional'))+'</legend>'+special.map(k=>toggle('role-'+k,t(k),f.customRoles.includes(k))).join('')+'</fieldset>':'')+toggle('lady',t('ladyToggle'),f.lady)+toggle('targeting',t('targeting'),f.targeting)+['speechSeconds','voteSeconds'].map((k,i)=>settingsRow(s,k,['speech','voting'][i],[...new Set([0,30,60,90,120,180,f[k]])].sort((a,b)=>a-b).map(n=>option(n,n?t('sec',{n}):t('off'),n===f[k])).join(''))).join('')+'<p class="rt-help">'+esc(t('timerNote'))+' '+esc(t('changes'))+'</p>'+btn('saveSettings',t('save'),'check','primary');
+ const humans=v.players.filter(p=>!p.isBot).length;
+ const tabs=['ruleSettings','aiPlayers','voiceRoom'];
+ const nav='<nav class="rt-setting-tabs">'+tabs.map(k=>'<button type="button" data-settings-tab="'+k+'" aria-pressed="'+(k===s.settingsTab)+'">'+esc(t(k))+'</button>').join('')+'</nav>';
+ let body='';
+ if(s.settingsTab==='aiPlayers'){
+   const max=Math.max(0,f.capacity-humans);
+   body=settingsRow(s,'botCount','botCount',Array.from({length:max+1},(_,n)=>option(n,n,n===f.botCount)).join(''))
+     +selectKeys(s,'botDifficulty','botDifficulty',botDifficulties,f.botDifficulty)
+     +selectKeys(s,'botPersonality','botPersonality',botPersonalities,f.botPersonality)
+     +'<p class="rt-help">'+esc(t('bulkGuide'))+'</p>'
+     +selectKeys(s,'botSpeed','botSpeed',['fast','standard','natural'],f.botSpeed)
+     +selectKeys(s,'botSpeech','botSpeech',['text','tts','interactive'],f.botSpeech)
+     +toggle('takeover',t('takeover'),f.takeover)
+     +(f.takeover?numberField(s,'takeoverSeconds','takeoverSeconds',f.takeoverSeconds,15,600)+'<p class="rt-help">'+esc(t('takeoverHint'))+'</p>':'');
+ }else if(s.settingsTab==='voiceRoom'){
+   body=toggle('voiceEnabled',t('voiceEnabled'),f.voiceEnabled)
+     +(f.voiceEnabled?selectKeys(s,'voiceMode','voiceMode',['free','sequential'],f.voiceMode)
+       +(f.voiceMode==='sequential'?numberField(s,'voiceTurnSeconds','voiceTurnSeconds',f.voiceTurnSeconds,5,300):'')
+       +toggle('voiceDuringVote',t('voiceDuringVote'),f.voiceDuringVote):'');
+ }else{
+   body=settingsRow(s,'capacity','capacity',[5,6,7,8,9,10].filter(n=>n>=humans).map(n=>option(n,t('people',{n}),n===f.capacity)).join(''))
+     +selectKeys(s,'preset','preset',['basic','recommended','custom'],f.preset)
+     +(f.preset==='custom'?'<fieldset class="rt-custom"><legend>'+esc(t('optional'))+'</legend>'+special.map(k=>toggle('role-'+k,t(k),f.customRoles.includes(k))).join('')+'</fieldset>':'')
+     +toggle('lady',t('ladyToggle'),f.lady)+toggle('targeting',t('targeting'),f.targeting)
+     +['speechSeconds','voteSeconds'].map((k,i)=>settingsRow(s,k,['speech','voting'][i],[...new Set([0,30,60,90,120,180,f[k]])].sort((a,b)=>a-b).map(n=>option(n,n?t('sec',{n}):t('off'),n===f[k])).join(''))).join('')
+     +'<p class="rt-help">'+esc(t('timerNote'))+'</p>';
+ }
+ return nav+'<div class="rt-settings-body">'+body+'</div><div class="rt-settings-footer"><small>'+esc(t('changes'))+'</small>'+btn('saveSettings',t('save'),'check','primary')+'</div>';
+}
+function aiPreferences(s){
+ const {v,t}=s;
+ if(!v.players.some(p=>p.isBot||p.botControlled)&&!v.settings.takeover)return '';
+ const active=v.settings.botSpeech!=='text';
+ if(!active||!s.speech.supportsRead){
+   return '<div class="rt-media-prefs"><h3>'+esc(t('aiPreferences'))+'</h3><p class="rt-help">'+esc(t(active?'ttsUnavailable':'botTextOnly'))+'</p></div>';
+ }
+ const botRows=v.players.filter(p=>p.isBot||p.botControlled).map(p=>toggle('readSeat-'+p.id,p.name,!s.mutedBots.includes(p.id))).join('');
+ return '<div class="rt-media-prefs"><h3>'+esc(t('aiPreferences'))+'</h3>'+toggle('aiRead',t('aiRead'),s.prefs.aiRead!==false)
+   +'<p class="rt-help">'+esc(t('audioHint'))+'</p>'+(s.prefs.aiRead!==false&&botRows?'<fieldset class="rt-custom"><legend>'+esc(t('mutedBots'))+'</legend>'+botRows+'</fieldset>':'')+'</div>';
+}
+function dictationPanel(s){
+ const t=s.t;
+ if(s.speech.listening){
+   return '<p role="status">'+esc(t(s.speech.stopping?'dictFinishing':'dictListening'))+'</p><div class="rt-actions">'+btn('finishDictation',t('dictFinish'),'check','primary',s.speech.stopping)+btn('close',t('cancel'))+'</div>';
+ }
+ if(s.dictReview){
+   return '<label class="rt-field">'+esc(t('dictReview'))+'<textarea rows="4" maxlength="500" data-room-input="transcript">'+esc(s.dictReview.text)+'</textarea></label><small>'+esc(t('destPublic'))+'</small><div class="rt-actions">'+btn('postDictation',t('dictPost'),'send','primary')+btn('close',t('cancel'))+'</div>';
+ }
+ return '<p>'+esc(t('dictIntro'))+'</p><p>'+esc(t('dictReviewHint'))+'</p><div class="rt-actions">'+btn('startDictation',t('startDictation'),'chat','primary')+btn('close',t('cancel'))+'</div>';
 }
 function modalContent(s){
  const {v,t}=s;
@@ -188,7 +275,12 @@ function modalContent(s){
    return [t('meCard'),privateRole(s)+btn(need?'confirm':'close',t(need?'confirmCard':'hideCard'),need?'check':'lock','primary')];
  }
  case 'settings':return [t('options'),settingsPanel(s)];
- case 'prefs':return [t('personal'),toggle('sound',t('sound'),s.prefs.sound)+toggle('motion',t('motion'),s.prefs.motion)+btn('fullscreen',t(document.fullscreenElement?'exitFull':'fullscreen'),'full')];
+ case 'botProfile':return [t('aiProfileFor',{name:playerName(s,s.profileId)}),
+   selectKeys(s,'difficulty','difficulty',botDifficulties,s.profile.difficulty)
+   +selectKeys(s,'personality','personality',botPersonalities,s.profile.personality)
+   +btn('saveBot',t('applyProfile'),'check','primary')];
+ case 'dictation':return [t('dictTitle'),dictationPanel(s)+(s.speechError?'<p class="rt-form-error" role="alert">'+esc(t(s.speechError))+'</p>':'')];
+ case 'prefs':return [t('personal'),toggle('sound',t('sound'),s.prefs.sound)+toggle('motion',t('motion'),s.prefs.motion)+aiPreferences(s)+btn('fullscreen',t(document.fullscreenElement?'exitFull':'fullscreen'),'full')];
  case 'leave':return [t('leaveConfirm'),(v.phase==='lobby'||v.phase==='ended'?'':'<p>'+esc(t('leaveActive'))+'</p>')+'<div class="rt-actions">'+btn('doLeave',t('leave'),'leave','danger')+btn('close',t('cancel'))+'</div>'];
  case 'kick':return [t('remove'),'<p>'+esc(t('removeConfirm',{name:playerName(s,s.target)}))+'</p><div class="rt-actions">'+btn('doKick',t('remove'),'cross','danger')+btn('close',t('cancel'))+'</div>'];
  case 'strike':return [t('strike'),'<p>'+esc(t('strikeConfirm',{name:playerName(s,s.target)}))+'</p><div class="rt-actions">'+btn('doStrike',t('strike'),'sword','danger')+btn('close',t('cancel'))+'</div>'];
@@ -203,7 +295,18 @@ function renderOverlay(s) {
 }
 function remaining(s){
  const {v,t}=s;
- const row=p=>'<li><div>'+avatar(s,p)+'<span><b>'+esc(p.name)+'</b><small>'+esc(t('sit',{n:p.seat}))+(p.id===v.hostId?' · '+esc(t('host')):'')+' · '+esc(t(p.online?'online':'offline'))+'</small></span></div>'+(v.phase==='ended'?tag(t(v.revealed[p.id]),['merlin','loyal','percival'].includes(v.revealed[p.id])?'good':'evil'):v.hostId===v.me&&p.id!==v.me?'<button class="rt-icon-btn" data-kick="'+esc(p.id)+'" type="button" aria-label="'+esc(t('remove')+' · '+p.name)+'">'+icon('cross',15)+'</button>':tag(t(p.ready?'ready':'notReady'),p.ready?'good':''))+'</li>';
+ const row=p=>{
+   const host=v.hostId===v.me;
+   const sub=p.isBot?t('botNameplate',{d:t(p.difficulty),p:t(p.personality)}):t('sit',{n:p.seat})+(p.id===v.hostId?' · '+t('host'):'')+' · '+t(p.online?'online':'offline');
+   let tools=tag(t(p.ready?'ready':'notReady'),p.ready?'good':'');
+   if(v.phase==='ended'){
+     tools=tag(t(v.revealed[p.id]),['merlin','loyal','percival'].includes(v.revealed[p.id])?'good':'evil');
+   }else if(host&&p.id!==v.me){
+     tools=(p.isBot?'<button class="rt-icon-btn" type="button" data-edit-bot="'+esc(p.id)+'" aria-label="'+esc(t('aiProfileFor',{name:p.name}))+'">'+icon('gear',16)+'</button>':'')
+       +'<button class="rt-icon-btn" data-kick="'+esc(p.id)+'" type="button" aria-label="'+esc(t('remove')+' · '+p.name)+'">'+icon('cross',15)+'</button>';
+   }
+   return '<li><div>'+avatar(s,p)+'<span><b>'+esc(p.name)+botBadge(s,p)+'</b><small>'+esc(sub)+'</small></span></div><div>'+tools+'</div></li>';
+ };
  return '<section class="rt-panel rt-roster">'+panelTitle(t(v.phase==='ended'?'identities':'roster'),v.phase==='ended'?'eye':'users')+'<ul>'+v.players.map(row).join('')+'</ul></section>';
 }
 function recent(s){
@@ -218,7 +321,7 @@ function draw(s){
  const active=document.activeElement,hadFocus=active&&root.contains(active);
  let focusKey='',focusVal='',selStart=null,selEnd=null;
  if(hadFocus){
-   for(const k of ['data-room-input','data-note-id','data-seat-id','data-room-action','data-kick','data-room-tab']){
+   for(const k of ['data-room-input','data-note-id','data-seat-id','data-room-action','data-kick','data-edit-bot','data-settings-tab','data-room-tab']){
      if(active.hasAttribute(k)){focusKey=k;focusVal=active.getAttribute(k);break;}
    }
    if(active.tagName==='INPUT'||active.tagName==='TEXTAREA'){selStart=active.selectionStart;selEnd=active.selectionEnd;}
@@ -229,7 +332,8 @@ function draw(s){
  s.root.querySelectorAll('dialog[open]').forEach(d=>d.close());
  const ended=v.phase==='ended',lobby=v.phase==='lobby';
  const stateClass='rt-shell'+(s.prefs.motion?'':' rt-no-motion');
- root.innerHTML='<div class="'+stateClass+'" data-room-phase="'+esc(v.phase)+'" lang="'+(s.ctx.lang==='en'?'en':'zh-CN')+'"><header class="rt-heading"><div class="rt-heading-info"><span class="rt-header-emblem">'+icon('shield',25)+'</span><div><span class="rt-eyebrow">'+esc(t('room'))+'</span><button type="button" data-room-action="copyCode" title="'+esc(t('copyCode'))+'" class="rt-code">'+esc(v.code)+icon('copy',15)+'</button></div></div><div class="rt-header-tools">'+btn('invite',t('invite'),'link')+(lobby&&v.hostId===v.me?btn('settings',t('options'),'gear'):'')+'<button class="rt-icon-btn" title="'+esc(t('personal'))+'" aria-label="'+esc(t('personal'))+'" data-room-action="prefs" type="button">'+icon('sun',19)+'</button><button class="rt-icon-btn" title="'+esc(t('rulebook'))+'" aria-label="'+esc(t('rulebook'))+'" data-room-action="rules" type="button">'+icon('book',19)+'</button></div></header>'+(lobby?'':questTrack(s))+'<div class="rt-layout"><div class="rt-main">'+table(s)+journals(s)+'</div><aside class="rt-aside">'+stage(s)+(lobby?lineup(s):ended?'':v.phase==='reveal'?'':identitySummary(s))+(lobby||ended?remaining(s):recent(s))+'<button type="button" data-room-action="leave" class="rt-leave">'+icon('leave',16)+esc(t('leave'))+'</button></aside></div>'+renderOverlay(s)+'</div>';
+ root.innerHTML='<div class="'+stateClass+'" data-room-phase="'+esc(v.phase)+'" lang="'+(s.ctx.lang==='en'?'en':'zh-CN')+'"><header class="rt-heading"><div class="rt-heading-info"><span class="rt-header-emblem">'+icon('shield',25)+'</span><div><span class="rt-eyebrow">'+esc(t('room'))+'</span><button type="button" data-room-action="copyCode" title="'+esc(t('copyCode'))+'" class="rt-code">'+esc(v.code)+icon('copy',15)+'</button></div></div><div class="rt-header-tools">'+btn('invite',t('invite'),'link')+(lobby&&v.hostId===v.me?btn('settings',t('options'),'gear'):'')+'<button class="rt-icon-btn" title="'+esc(t('personal'))+'" aria-label="'+esc(t('personal'))+'" data-room-action="prefs" type="button">'+icon('sun',19)+'</button><button class="rt-icon-btn" title="'+esc(t('rulebook'))+'" aria-label="'+esc(t('rulebook'))+'" data-room-action="rules" type="button">'+icon('book',19)+'</button></div></header>'+(lobby?'':questTrack(s))+'<div class="rt-layout"><div class="rt-main">'+table(s)+'<div class="rt-voice-slot" data-room-voice></div>'+journals(s)+'</div><aside class="rt-aside">'+stage(s)+(lobby?lineup(s):ended?'':v.phase==='reveal'?'':identitySummary(s))+(lobby||ended?remaining(s):recent(s))+'<button type="button" data-room-action="leave" class="rt-leave">'+icon('leave',16)+esc(t('leave'))+'</button></aside></div>'+renderOverlay(s)+'</div>';
+ s.ctx.mountVoice?.(root.querySelector('[data-room-voice]'), v, s.ctx);
  if(s.modal){
    const dialog=root.querySelector('[data-room-dialog]');
    if(dialog)dialog.showModal();
@@ -250,20 +354,52 @@ function draw(s){
  });
  countdown(s);
 }
+function closeLocalDialog(s){
+ if(s.modal==='dictation'){s.speech.stopInput(false);s.dictReview=null;s.speechError=null}
+ s.modal=null;s.modalError=null;
+}
 function setup(root){
  const s={root,v:null,ctx:null,t:null,stamp:'',tab:'chat',modal:null,form:null,target:'',busy:false,chatDraft:'',notes:{},records:new Set(),prefs:read('avalon.play.preferences',{sound:false,motion:!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches})};
  states.set(root,s);
- root.addEventListener('error',e=>{if(e.target.matches?.('[data-role-art]'))e.target.hidden=true},true);
- root.addEventListener('cancel',e=>{if(e.target.matches('[data-room-dialog]')){e.preventDefault();s.modal=null;draw(s)}},true);
- root.addEventListener('toggle',e=>{if(e.target.hasAttribute?.('data-record')){if(e.target.open)s.records.add(e.target.dataset.record);else s.records.delete(e.target.dataset.record)}},true);
- root.addEventListener('input',e=>{
+ s.mutedBots=[];s.dictReview=null;s.settingsTab='ruleSettings';
+ const events=new AbortController();s.events=events;
+ const listen=(name,handler,capture=false)=>root.addEventListener(name,handler,{capture,signal:events.signal});
+ s.speech=createRoomSpeech({
+   getState:()=>s.v&&({view:s.v,lang:s.ctx.lang,offline:s.ctx.offline,freshUntil:s.lastFresh+7000,read:s.prefs.aiRead!==false,muted:s.mutedBots}),
+   onChange:()=>{
+     if(s.root.isConnected && s.modal==='dictation'){
+       if(!allowDictation(s)){closeLocalDialog(s);s.ctx.toast(s.t('dictStopped'))}
+       draw(s);
+     }
+   },
+   onResult:(text,phaseId,epoch)=>{if(s.modal==='dictation')s.dictReview={text,phaseId,epoch}},
+   onError:key=>{if(s.modal==='dictation'){s.speechError=key;draw(s)}else s.ctx?.toast(s.t(key));}
+ });
+ listen('error',e=>{if(e.target.matches?.('[data-role-art]'))e.target.hidden=true},true);
+ listen('cancel',e=>{if(e.target.matches('[data-room-dialog]')){e.preventDefault();closeLocalDialog(s);draw(s)}},true);
+ listen('toggle',e=>{if(e.target.hasAttribute?.('data-record')){if(e.target.open)s.records.add(e.target.dataset.record);else s.records.delete(e.target.dataset.record)}},true);
+ listen('input',e=>{
    const key=e.target.dataset.roomInput;
    if(key==='chat')s.chatDraft=e.target.value;
+   if(key==='transcript'&&s.dictReview)s.dictReview.text=e.target.value;
+   if(s.modal==='settings'&&['voiceTurnSeconds','takeoverSeconds'].includes(key))s.form[key]=e.target.value===''?'':Number(e.target.value);
    if(key==='memo'){s.notes._memo=e.target.value;write(localNoteKey(s.v),s.notes)}
  });
- root.addEventListener('change',e=>{
+ listen('change',e=>{
    const el=e.target,key=el.dataset.roomInput;
    if(el.dataset.noteId){s.notes[el.dataset.noteId]=el.value;write(localNoteKey(s.v),s.notes);return}
+   if(s.modal==='prefs'&&key==='aiRead'){s.prefs.aiRead=el.checked;write('avalon.play.preferences',s.prefs);s.speech.update();draw(s);return}
+   if(s.modal==='prefs'&&key?.startsWith('readSeat-')){
+     const id=key.slice(9);
+     s.mutedBots=s.mutedBots.filter(x=>x!==id);
+     if(!el.checked)s.mutedBots.push(id);
+     write('avalon.ai-mutes.'+s.v.code+'.'+s.v.me,s.mutedBots);
+     s.speech.mutePlayback();draw(s);return;
+   }
+   if(s.modal==='botProfile'&&['difficulty','personality'].includes(key)){s.profile[key]=el.value;return}
+   if(key==='chatChannel'){
+     s.chatByAudience[s.chatChannel]=s.chatDraft;s.chatChannel=el.value;s.chatDraft=s.chatByAudience[el.value]||'';draw(s);return;
+   }
    if(key==='target'){s.target=el.value;draw(s);return}
    if(key==='quest'){act(s,'draft',{quest:Number(el.value),team:[]});return}
    if(s.modal==='prefs'&&['sound','motion'].includes(key)){
@@ -271,27 +407,39 @@ function setup(root){
    }
    if(s.modal==='settings'&&key){
      if(key.startsWith('role-')){const r=key.slice(5);s.form.customRoles=s.form.customRoles.filter(x=>x!==r);if(el.checked)s.form.customRoles.push(r)}
-     else if(['capacity','speechSeconds','voteSeconds'].includes(key))s.form[key]=Number(el.value);
-     else if(['lady','targeting'].includes(key))s.form[key]=el.checked;
+     else if(['capacity','speechSeconds','voteSeconds','botCount','takeoverSeconds','voiceTurnSeconds'].includes(key)){
+       s.form[key]=Number(el.value);
+       if(key==='capacity')s.form.botCount=Math.min(s.form.botCount,s.form.capacity-s.v.players.filter(p=>!p.isBot).length);
+     }
+     else if(['lady','targeting','takeover','voiceEnabled','voiceDuringVote'].includes(key)){
+       s.form[key]=el.checked;
+       if(key==='takeover'||key==='voiceEnabled')draw(s);
+     }
+     else if(['botDifficulty','botPersonality','botSpeech','botSpeed','voiceMode'].includes(key)){s.form[key]=el.value;if(key==='voiceMode')draw(s)}
      else if(key==='preset'){s.form.preset=el.value;draw(s)}
    }
  });
- root.addEventListener('submit',e=>{
+ listen('submit',e=>{
    if(e.target.dataset.roomForm!=='chat')return;
    e.preventDefault();postChat(s);
  });
- root.addEventListener('click',e=>{
+ listen('click',e=>{
    if(!s.v)return;
-   const hit=e.target.closest('[data-room-action],[data-room-tab],[data-seat-id],[data-kick],dialog');
+   const hit=e.target.closest('[data-room-action],[data-room-tab],[data-settings-tab],[data-seat-id],[data-kick],[data-edit-bot],dialog');
    if(!hit||!root.contains(hit))return;
    if(hit.tagName==='DIALOG'){
      const r=hit.getBoundingClientRect();
-     if(e.target===hit&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)){s.modal=null;draw(s)}
+     if(e.target===hit&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)){closeLocalDialog(s);draw(s)}
      return;
    }
    if(hit.dataset.roomTab){
      s.tab=hit.dataset.roomTab;const skip=hit.closest('.rt-journal')===null;
      draw(s);if(skip)root.querySelector('.rt-journal')?.scrollIntoView({behavior:'instant',block:'nearest'});return;
+   }
+   if(hit.dataset.settingsTab){s.settingsTab=hit.dataset.settingsTab;draw(s);return}
+   if(hit.dataset.editBot){
+     const p=s.v.players.find(p=>p.id===hit.dataset.editBot&&p.isBot);if(!p)return;
+     s.profileId=p.id;s.profile={difficulty:p.difficulty,personality:p.personality};s.modal='botProfile';draw(s);return;
    }
    if(hit.dataset.kick){s.target=hit.dataset.kick;s.modal='kick';draw(s);return}
    if(hit.dataset.seatId){
@@ -323,7 +471,7 @@ async function act(s,type,data={},onSuccess){
 }
 function postChat(s){
  const msg=s.chatDraft.trim();if(!msg||s.busy)return;
- act(s,'chat',{text:msg},()=>{if(s.chatDraft.trim()===msg)s.chatDraft='';});
+ act(s,'chat',{text:msg,channel:s.chatChannel==='evil'?'evil':'public'},()=>{if(s.chatDraft.trim()===msg)s.chatDraft='';});
 }
 async function copy(s,text,label){
  try{await navigator.clipboard.writeText(text);s.ctx.toast(s.t(label))}
@@ -336,13 +484,23 @@ async function handle(s,k){
  switch(k){
  case 'ready':return act(s,'ready',{ready:!me.ready});
  case 'start':return act(s,'start');
- case 'settings':s.form=structuredClone(v.settings);s.modal='settings';break;
+ case 'settings':s.form={...botDefaults,...structuredClone(v.settings)};s.settingsTab='ruleSettings';s.modal='settings';break;
+ case 'fillBots':return act(s,'settings',{settings:{botCount:v.settings.capacity-v.players.filter(p=>!p.isBot).length}});
+ case 'saveBot':return act(s,'botProfile',{target:s.profileId,...s.profile},()=>{s.modal=null;s.ctx.toast(t('saved'))});
+ case 'dictate':if(!allowDictation(s))return;s.dictReview=null;s.modal='dictation';break;
+ case 'startDictation':s.speechError=null;if(allowDictation(s))s.speech.start();return;
+ case 'finishDictation':return s.speech.finish();
+ case 'postDictation':{
+   const review=s.dictReview;
+   if(!review?.text.trim()||!allowDictation(s)||v.phaseId!==review.phaseId||v.voice.epoch!==review.epoch)return;
+   return act(s,'chat',{text:review.text.trim(),dictated:true,phaseId:review.phaseId,epoch:review.epoch},()=>{s.dictReview=null;s.modal=null;});
+ }
  case 'saveSettings':return act(s,'settings',{settings:s.form},()=>{s.modal=null;s.ctx.toast(t('saved'))});
  case 'prefs':s.modal='prefs';break;
  case 'rules':return s.ctx.rules();
  case 'language':return window.dispatchEvent(new CustomEvent('avalon:language',{detail:s.ctx.lang==='en'?'zh':'en'}));
  case 'showCard':s.modal='role';break;
- case 'close':s.modal=null;break;
+ case 'close':closeLocalDialog(s);break;
  case 'confirm':return act(s,'confirm',{},()=>{s.modal=null});
  case 'leave':s.modal='leave';break;
  case 'doLeave':s.modal=null;draw(s);return s.ctx.leave();
@@ -367,18 +525,36 @@ async function handle(s,k){
 export function renderRoom(root,view,context){
  if(!root||!view?.players||!view.private)return;
  let s=states.get(root);if(!s)s=setup(root);
- const old=s.v, prevLang=s.ctx?.lang;
+ const old=s.v, prevLang=s.ctx?.lang, prevOffline=s.ctx?.offline;
  const reset=!old||old.code!==view.code||old.me!==view.me||old.gameId!==view.gameId;
  if(reset){
-   s.modal=null;s.tab='chat';s.target='';s.chatDraft='';s.records.clear();s.notes=read(localNoteKey(view),{});s.stamp='';
+   s.mutedBots=read('avalon.ai-mutes.'+view.code+'.'+view.me,[]);
+   s.dictReview=null;s.speechError=null;
+   s.modal=null;s.tab='chat';s.target='';s.chatDraft='';s.chatByAudience={};s.chatChannel='public';s.records.clear();s.notes=read(localNoteKey(view),{});s.stamp='';
  }else if(old.phaseId!==view.phaseId){
    s.target='';if(s.prefs.sound)sound();
-   if(['strike','kick','settings'].includes(s.modal)||view.phase==='ended')s.modal=null;
+   if(old.phase==='assassinate'||view.phase==='assassinate'){
+     s.chatByAudience={};s.chatDraft='';s.chatChannel=view.phase==='assassinate'&&view.private.faction==='evil'?'evil':'public';
+   }
+   if(['strike','kick','settings','botProfile'].includes(s.modal)||view.phase==='ended')s.modal=null;
  }
- s.v=view;s.ctx=context;s.t=(key,params)=>roomText(context.lang,key,params);
+ s.v=view;s.ctx=context;if(!context.offline)s.lastFresh=Date.now();s.t=(key,params)=>roomText(context.lang,key,params);
+ if(s.modal==='dictation'&&(!allowDictation(s)||old?.voice?.epoch!==view.voice?.epoch)){
+   closeLocalDialog(s);s.ctx.toast(s.t('dictStopped'));
+ }
+ s.speech.update();
  const stamp=JSON.stringify(view);
- if(stamp!==s.stamp||prevLang!==context.lang||!root.querySelector('.rt-shell')){s.stamp=stamp;draw(s)}
+ if(stamp!==s.stamp||prevLang!==context.lang||prevOffline!==context.offline||!root.querySelector('.rt-shell')){s.stamp=stamp;draw(s)}
  if(!s.timer)s.timer=setInterval(()=>{
    if(!s.root.isConnected||!s.root.querySelector('.rt-shell')){clearInterval(s.timer);s.timer=null;return}countdown(s);
  },1000);
+}
+
+export function clearRoomMedia(root){
+ const s=root&&states.get(root);
+ if(!s)return;
+ s.speech.destroy();s.events.abort();
+ s.v=null;s.dictReview=null;s.speechError=null;s.modal=null;
+ clearInterval(s.timer);s.timer=null;
+ states.delete(root);
 }

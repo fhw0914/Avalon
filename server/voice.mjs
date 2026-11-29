@@ -1,0 +1,180 @@
+import { voiceView, eligibleVoicePeer } from './voice-rules.mjs';
+
+const LEASE = 20_000;
+const REFRESH = 8_000;
+const SIGNAL_TTL = 90_000;
+const ROOM_TTL = 7 * 24 * 60 * 60 * 1000;
+const UUID = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
+const plain = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+function fail(code) { throw Object.assign(new Error(code), { code }); }
+function check(ok) { if (!ok) fail('BAD_INPUT'); }
+function fields(object, keys) { return Object.keys(object).every(key => keys.includes(key)); }
+
+function validateSignal(item) {
+  check(plain(item) && fields(item,['to','toClient','kind','data','key']) &&
+    typeof item.to === 'string' && item.to.length <= 128 &&
+    UUID.test(item.toClient) && UUID.test(item.key));
+  if (item.kind === 'ice') {
+    const d = item.data;
+    check(plain(d) && fields(d,['candidate','sdpMLineIndex','sdpMid','usernameFragment']) &&
+      typeof d.candidate === 'string' && d.candidate.length <= 2048 &&
+      (d.candidate === '' || /^candidate:[^\r\n]+$/.test(d.candidate)));
+    for (const key of ['sdpMid','usernameFragment']) {
+      check(d[key] == null || (typeof d[key] === 'string' && d[key].length <= 256));
+    }
+    check(d.sdpMLineIndex == null || d.sdpMLineIndex === 0);
+  } else {
+    check(['offer','answer'].includes(item.kind) && typeof item.data === 'string' &&
+      item.data.length <= 32_768 && /^v=0\r?\n/.test(item.data));
+    const media = item.data.split(/\r?\n/).filter(line => /^m=/i.test(line));
+    check(media.length === 1 && /^m=audio\s/.test(media[0]));
+  }
+}
+
+function validateRequest(body) {
+  check(plain(body) && fields(body,['clientId','join','config','epoch','after','signals','leave']) &&
+    UUID.test(body.clientId) && typeof body.epoch === 'string' && body.epoch.length <= 240 &&
+    Number.isSafeInteger(body.after ?? 0) && (body.after ?? 0) >= 0);
+  for (const field of ['join','config','leave']) check(body[field] === undefined || typeof body[field] === 'boolean');
+  check(Array.isArray(body.signals ?? []) && (body.signals ?? []).length <= 36);
+  for (const signal of body.signals ?? []) validateSignal(signal);
+  check(!body.leave || !body.signals?.length);
+}
+
+function serverList(value, pattern) {
+  return (value ?? '').split(',').map(s => s.trim()).filter(s => pattern.test(s)).slice(0,6);
+}
+
+export async function voiceIceServers(env, room, player, now) {
+  const stun = serverList(env.STUN_URLS ?? 'stun:stun.cloudflare.com:3478', /^stuns?:[^\s@]+$/i);
+  const iceServers = stun.length ? [{urls:stun}] : [];
+  const turn = serverList(env.TURN_URLS, /^turns?:[^\s@]+$/i);
+  if (env.TURN_SHARED_SECRET && turn.length) {
+    const expiry = Math.floor(now / 1000) + 3600;
+    const username = expiry + ':' + room + ':' + player;
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey('raw', encoder.encode(env.TURN_SHARED_SECRET),
+      {name:'HMAC',hash:'SHA-1'}, false, ['sign']);
+    const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(username));
+    iceServers.push({urls:turn, username, credential:btoa(String.fromCharCode(...new Uint8Array(mac)))});
+  }
+  return iceServers;
+}
+
+function authorized(payload, key, now) {
+  const {room,sessions} = JSON.parse(payload);
+  const id = sessions[key]?.id;
+  const seat = room.players.find(p => p.id === id);
+  if (!seat || seat.isBot || seat.botControlled) fail('ACCESS');
+  return {room,id,voice:voiceView(room,id,now)};
+}
+
+async function readRoom(db, code, now) {
+  const row = await db.prepare('SELECT payload,revision FROM avalon_rooms WHERE code=? AND updated_at>=?')
+    .bind(code,now-ROOM_TTL).first();
+  if (!row) fail('ROOM_NOT_FOUND');
+  return row;
+}
+
+async function peersAndEnrollment(db, code, id, body, now) {
+  const query = db.prepare('SELECT player,client,epoch,seen FROM avalon_voice_members WHERE room=?');
+  const roster = (await query.bind(code).all()).results;
+  const own = roster.find(m => m.player === id);
+  const current = own && own.epoch === body.epoch && own.client === body.clientId;
+  if (!body.join && !current) fail('ACCESS');
+  if (!current || own.seen <= now - REFRESH) {
+    // A heartbeat cannot bring back a tab after its newer replacement has enrolled.
+    const inserted = body.join
+      ? await db.prepare('INSERT INTO avalon_voice_members(room,player,client,epoch,seen) VALUES(?,?,?,?,?) ' +
+        'ON CONFLICT(room,player) DO UPDATE SET client=excluded.client,epoch=excluded.epoch,seen=excluded.seen')
+        .bind(code,id,body.clientId,body.epoch,now).run()
+      : await db.prepare('UPDATE avalon_voice_members SET seen=? WHERE room=? AND player=? AND client=? AND epoch=?')
+        .bind(now,code,id,body.clientId,body.epoch).run();
+    if (!inserted.meta.changes) fail('ACCESS');
+    await db.prepare('DELETE FROM avalon_voice_members WHERE rowid IN ' +
+      '(SELECT rowid FROM avalon_voice_members WHERE seen<=? LIMIT 16)').bind(now-10*60_000).run();
+    await db.prepare('DELETE FROM avalon_voice_signals WHERE id IN ' +
+      '(SELECT id FROM avalon_voice_signals WHERE expires<=? LIMIT 64)').bind(now).run();
+  }
+  return roster.filter(m => m.player !== id && m.epoch === body.epoch && m.seen > now-LEASE);
+}
+
+async function deliver(db, code, id, body, items, now) {
+  if (!items.length) return;
+  // Use one bounded statement for simultaneous ICE updates to several targets. A stale
+  // instance on either side cannot send/receive after it has been replaced.
+  const q = `INSERT INTO avalon_voice_signals(room,epoch,source,source_client,target,target_client,nonce,kind,data,expires)
+    SELECT ?,?,?,?, dst.player,dst.client, json_extract(s.value,'$.key'),
+      json_extract(s.value,'$.kind'),s.value -> '$.data',?
+    FROM json_each(?) AS s
+    JOIN avalon_voice_members AS dst ON dst.room=? AND dst.epoch=? AND dst.seen>?
+      AND dst.player=json_extract(s.value,'$.to') AND dst.client=json_extract(s.value,'$.toClient')
+    WHERE EXISTS(SELECT 1 FROM avalon_voice_members WHERE room=? AND epoch=? AND player=? AND client=?)
+    AND (SELECT COUNT(*) FROM avalon_voice_signals WHERE room=? AND epoch=? AND source=? AND source_client=? AND expires>?) < 512
+    ON CONFLICT(room,epoch,source,source_client,nonce) DO NOTHING`;
+  await db.prepare(q).bind(code,body.epoch,id,body.clientId,now+SIGNAL_TTL,JSON.stringify(items),
+    code,body.epoch,now-LEASE,code,body.epoch,id,body.clientId,code,body.epoch,id,body.clientId,now).run();
+}
+
+async function inbox(db, code, body, id, peers, now) {
+  const q = `SELECT s.id,s.source,s.source_client,s.kind,s.data,s.nonce FROM avalon_voice_signals s
+    JOIN avalon_voice_members m ON m.room=s.room AND m.player=s.source AND m.epoch=s.epoch
+      AND m.client=s.source_client AND m.seen>?
+    WHERE s.room=? AND s.epoch=? AND s.target=? AND s.target_client=? AND s.id>? AND s.expires>?
+    AND EXISTS(SELECT 1 FROM avalon_voice_members WHERE room=? AND player=? AND epoch=? AND client=?)
+    ORDER BY s.id LIMIT 48`;
+  const rows = (await db.prepare(q).bind(now-LEASE,code,body.epoch,id,body.clientId,body.after ?? 0,
+    now,code,id,body.epoch,body.clientId).all()).results;
+  const ready = new Map(peers.map(p => [p.id,p.clientId]));
+  return rows.filter(s => ready.get(s.source) === s.source_client).map(s => ({
+    id:s.id, from:s.source, fromClient:s.source_client, key:s.nonce, kind:s.kind, data:JSON.parse(s.data)
+  }));
+}
+
+// This module only admits signaling. No microphone audio passes through these handlers.
+export async function handleVoice(db, env, code, key, body) {
+  validateRequest(body);
+  const now = Date.now();
+  const row = await readRoom(db,code,now);
+  const {room,id,voice} = authorized(row.payload,key,now);
+  if (body.leave) {
+    await db.prepare('DELETE FROM avalon_voice_members WHERE room=? AND player=? AND client=? AND epoch=?')
+      .bind(code,id,body.clientId,body.epoch).run();
+    return {voice,peers:[],signals:[]};
+  }
+  if (body.epoch !== voice.epoch) fail('STALE_PHASE');
+  if (voice.channel === 'off') {
+    if (body.signals?.length) fail('ACCESS');
+    return {voice,peers:[],signals:[]};
+  }
+  const outgoing = body.signals ?? [];
+  for (const item of outgoing) {
+    if (!eligibleVoicePeer(room,id,item.to,voice,now)) fail('ACCESS');
+    if (!voice.canSend && item.kind !== 'ice') {
+      // An absent direction means sendrecv in SDP. A listener may negotiate only
+      // receiving (or inactive) media; the speaker's client also drops incoming tracks.
+      const directions = item.data.split(/\r?\n/).filter(line => /^a=(sendrecv|sendonly|recvonly|inactive)$/i.test(line));
+      if (!directions.length || directions.some(d => !/^a=(recvonly|inactive)$/i.test(d))) fail('ACCESS');
+    }
+  }
+  const roster = await peersAndEnrollment(db,code,id,body,now);
+  const peers = roster.filter(m => eligibleVoicePeer(room,id,m.player,voice,now))
+    .map(m => ({id:m.player,clientId:m.client}));
+  await deliver(db,code,id,body,outgoing,now);
+  const messages = await inbox(db,code,body,id,peers,now);
+
+  // Concurrent kicks, changing room options and phase transitions revoke access even
+  // while a poll is in flight. Re-read only the revision unless it actually changed.
+  const current = await db.prepare('SELECT revision FROM avalon_rooms WHERE code=?').bind(code).first();
+  if (!current) fail('ROOM_NOT_FOUND');
+  const checkTime = Date.now();
+  const fresh = current.revision !== row.revision
+    ? authorized((await readRoom(db,code,checkTime)).payload,key,checkTime)
+    : {room,id,voice:voiceView(room,id,checkTime)};
+  if (fresh.voice.epoch !== voice.epoch) fail('STALE_PHASE');
+  const allowed = peers.filter(p => eligibleVoicePeer(fresh.room,id,p.id,fresh.voice,checkTime));
+  const visible = new Set(allowed.map(p => p.id));
+  const response = {voice:fresh.voice,peers:allowed,signals:messages.filter(s => visible.has(s.from))};
+  if (body.config) response.iceServers = await voiceIceServers(env,code,id,now);
+  return response;
+}

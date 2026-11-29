@@ -1,0 +1,57 @@
+# 圆桌语音与人机 / Voice and bots
+
+## 怎么开桌 / At the table
+
+| 人数 / Seats | 房主操作 / Setup |
+| --- | --- |
+| 1 真人 + 4 AI | 选五人桌，补满空位，自己准备并开局。Create a five-seat table, fill it, ready up and start. |
+| 3 真人 + 4 AI | 选七人桌，让两位朋友加入，再补四位人机。Seat all three humans before filling the table. |
+| 6 真人 + 4 AI | 选十人桌，让五位朋友加入，再补四位人机。Use a ten-seat room with six people and four bots. |
+| 全真人 / All human | 保持人机数为零。Leave the bot count at zero. |
+
+人机座位有标记并自动准备。统一难度适合快速开局，逐席设置适合混合难度。掉线托管默认关闭，可以预设等待 15–600 秒。返回原网页、使用原浏览器并保留网站数据，即可取回原来的座位。等待期间与托管期间均保留身份、查验和已提交的决定。
+
+Bot seats are labeled and ready automatically. The host can use one difficulty across the table or change individual seats. Optional disconnect takeover uses a Normal bot after the configured grace period. Resume from the same origin and browser with the saved seat token. Accepted choices survive the handover.
+
+## 语音在哪些阶段开放 / When players can talk
+
+| 阶段 / Phase | 权限 / Channel |
+| --- | --- |
+| 大厅、终局 / Lobby, end | 全桌自由发言 / Open table |
+| 身份确认、任务出牌、仙女查验 / Reveal, Quest cards, Lady | 暂停 / Paused |
+| 组队、任务结算后回到组队 / Proposals, discussion after a Quest | 自由或按座位顺序，5–300 秒/人，一轮后自由讨论 / Open or timed turns, then open discussion |
+| 组队投票 / Team vote | 默认暂停，可在开局前开启 / Off by default, configurable before play |
+| 刺杀 / Assassination | 仅坏人可加入 / Evil seats only |
+
+每人主动加入语音，可只听、选择输入设备、测试自己的麦克风、调节其他玩家音量。发言光环根据本机接收或采集的音频电平生成。房主开启人机朗读后，听者自行启用。互动语音仅识别自愿参与者自己的输入，先生成可编辑草稿，确认发送后才进入公开讨论。文稿作为聊天消息保存在房间中，其他人机只能分析自己可见的消息。游戏不保存语音录音。
+
+Players opt into room audio. Listen without a microphone, select and test an input, and adjust individual voices. Activity indicators measure the local audio signal. Read-aloud uses the listener's browser and installed voices. Interactive dictation requires individual consent and browser support. Review and send the draft to share it. Dictation may pass audio to the browser vendor. The application stores submitted chat but does not record microphone or peer audio. [Browser speech recognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)
+
+## 难度与推理 / How difficulty works
+
+| 难度 / Level | 会如何行动 / What changes |
+| --- | --- |
+| 简单 / Easy | 更看重最近的任务与表态，选择的不确定性较大。Short memory and greater variation in picks. |
+| 普通 / Normal | 结合任务、队伍与投票作判断，兼顾角色目标。Balances quest history, teams and votes with role priorities. |
+| 困难 / Hard | 综合多轮线索，更认真地权衡谁一起上车、谁支持哪支队伍。Uses more evidence across rounds and weighs combinations more consistently. |
+| 专家 / Expert | 枚举人数允许的阵营分配，估算公开结果在不同出牌策略下出现的概率，比较候选队伍。Scores plausible faction assignments and weighs the risk of candidate teams under alternative sabotage patterns. |
+
+性格可以随机分配或手动设置。理性、激进、谨慎、社交、善变影响风险偏好、发言和选择波动，与阵营独立。梅林知道的人、派西维尔看到的候选人、莫德雷德与奥伯伦的可见性，以及仙女查验内容，都继承对应真人座位的规则。人机会根据可见的发言和公开记录推断身份，也会猜错。
+
+Personality is selected independently of role. Each decision receives one authorized seat view, including only that role's lawful clues, personal Lady results and visible conversation. Strategy produces a normal game action, which the server validates. Role play, risk estimates, and bilingual phrasing run locally on the server without an LLM key or per-token charge. The discussion interpreter recognizes a limited set of Chinese and English cues such as expressed trust or objections. Free-form conversation and irony can be misunderstood.
+
+## 网络、隐私及部署 / Transport, privacy and deployment
+
+The browser exchanges WebRTC audio directly with eligible peers. The HTTPS Worker authenticates signaling using the same seat token and D1 room state as the game. Voice registrations, signaling messages and channel epochs are scoped to the room, seat, browser registration and game phase. Re-entry to a private discussion requires a new authorized connection. In a mesh, the endpoints necessarily know their own peer connection details. Access control cannot prevent an authorized participant from independently repeating what they heard.
+
+十人自由讨论最多有 45 对连接，每人最多发给 9 位同桌。顺序发言时只需连接当前发言人与听众。点对点方案免去媒体服务器；手机、上行带宽以及严格 NAT 会影响效果。SFU 可让发言者只上传一份音频，再由服务端转发，但需要持续运营媒体服务。TURN 解决直连受限的问题，仍需承载中继流量。
+
+The public deployment uses Cloudflare's free STUN endpoint for address discovery. A TURN relay or SFU has not been provisioned for this release. Restricted school, corporate, cellular or symmetric NAT networks may block some peer pairs. Worker calls, D1 operations and end-user bandwidth still count against the relevant hosting and network plans. See [hosting quotas](operations.md) and [Cloudflare's STUN/TURN FAQ](https://developers.cloudflare.com/realtime/turn/faq/).
+
+### 配置自己的中继 / Optional self-hosted TURN
+
+1. Use an existing coturn service with time-limited REST authentication, a configured realm, reachable ports, and a valid TLS certificate for `turns:`. Align the server clock with the game backend. Costs depend on the relay host and traffic.
+2. Set `TURN_URLS` on the game Worker to the public relay URLs (comma separated). Put the relay's matching signing key in the **server secret** `TURN_SHARED_SECRET`. To override discovery set `STUN_URLS`. Never put the signing key in Pages, the public config or the repository. The backend returns short-lived client credentials to admitted players.
+3. Apply all numbered D1 migrations to the existing database, deploy the compatible Worker with its existing `DB` binding, then deploy Pages. The Node development server applies pending SQLite migrations on startup. Start new rooms on both web origins and confirm that a mobile client can exchange audio while using a different network.
+
+[模拟数据 / Simulation](simulation/by-difficulty.csv) · [测试记录 / Test coverage](test-results.md)
