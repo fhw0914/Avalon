@@ -282,6 +282,7 @@ async def run(url, screenshots, executable=None):
             regular=[page for i,page in enumerate(pages) if i!=1]
             await asyncio.gather(*(expect(page.locator('.rt-shell')).to_have_attribute('data-room-phase','assassinate') for page in regular))
             assert len(set(await asyncio.gather(*(lamp(page) for page in regular))))==1, 'Identical public phases must have identical lighting'
+            await pages[0].evaluate('window.scrollTo({top:0,behavior:"instant"})')
             await screenshot(pages[0],screenshots,'v3-phase-lighting')
             await check_records(pages[0],pages[1],state,screenshots)
 
