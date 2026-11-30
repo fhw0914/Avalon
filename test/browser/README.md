@@ -43,6 +43,10 @@ The audio workflow measures decoded waveforms and sender frequencies through rea
 
 桌面 Chromium、手机尺寸的 WebKit 与 Chromium、桌面 Firefox 各自使用独立进程、独立虚拟扬声器。验收在 Linux PulseAudio 的每个输出设备采样已播放的 PCM，通过四种可识别的频率检查每个接收者实际听到的发送者，以及静音、重连、顺序发言和自由公聊的区别。独立的 TURN 用例使用临时本地中继，并验证入选 ICE 链路的两端均为 relay。这些自动化不能代替实体设备、移动蜂窝、外部 Wi-Fi 或蓝牙音频路由测试。
 
+四端直连用例在同一个临时测试局域网运行。Chromium 和 Firefox 的临时配置允许公布测试机的局域网候选地址，让 WebKit 可以直接连接；日志仅记录候选类型。普通玩家无需修改浏览器设置。
+
+The four browser processes share a private test LAN. Its disposable Chromium and Firefox profiles advertise numeric host candidates so WebKit can reach a peer directly if the runner does not resolve multicast DNS names. The test records candidate types, checks the final audio on every directed path and rejects relay candidates. Carrier NAT, public Wi-Fi and physical-device behavior are separate checks.
+
 | Test | Evidence |
 | --- | --- |
 | `audible_voice.py` | Isolated PulseAudio speakers in Chromium, Firefox and WebKit. Distinct input frequencies, per-listener output spectrum, consent, muted output, reload, network recovery and both game modes. On failure it also reports each native WebRTC link’s RTP, codec and decoded input. |

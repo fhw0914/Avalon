@@ -22,8 +22,12 @@ async def device(pw,idx,monitor,folder):
             ignore_default_args=['--mute-audio'],args=[*BROWSER_FLAGS,'--use-fake-ui-for-media-stream',
             '--disable-features=WebRtcHideLocalIpsWithMdns','--use-file-for-fake-audio-capture='+str(wav)])
     if idx==1:return await pw.webkit.launch(env=env,headless=False)
+    # The four-party lab uses one private LAN. Advertising a numeric host
+    # candidate lets WebKit contact Firefox without public NAT hairpinning
+    # when the runner cannot resolve the two ports' mDNS names.
     return await pw.firefox.launch(env=env,headless=False,firefox_user_prefs={
-        'media.peerconnection.ice.loopback':True,'media.autoplay.default':0,
+        'media.peerconnection.ice.loopback':True,
+        'media.peerconnection.ice.obfuscate_host_addresses':False,'media.autoplay.default':0,
         'media.autoplay.block-webaudio':False})
 
 
@@ -125,6 +129,12 @@ async def run(url,mode,directory):
                         print('Output-path diagnostics (no addresses or credentials):',json.dumps(readings),flush=True)
                         raise
                 await heard(all_senders,'lobby: 12 directional speaker paths across two phone and two desktop viewports')
+                peer_types=[]
+                for p in seats:
+                    paths=await p.page.evaluate('() => __qaAudio.mediaPaths()')
+                    peer_types.append({q.index:paths[q.pid]['selected'] for q in seats if q!=p})
+                print('Direct LAN: selected candidate types by listener and remote seat (no addresses):',json.dumps(peer_types),flush=True)
+                assert all('relay' not in pair for listener in peer_types for pair in listener.values()),peer_types
                 if mode=='free':
                     states=await seats[0].page.evaluate('() => __qaAudio.suspendReceiverContexts()')
                     assert states and all(s=='suspended' for s in states),states
