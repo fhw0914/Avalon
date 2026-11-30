@@ -1,3 +1,5 @@
+import {appearance,changeAppearance} from './appearance.js';
+import {mountAppearance} from './appearance-settings.js';
 import {roomToolbar,roomToolTitle,moreTools,roomSettingsTabs,roomInfo} from './room-tools.js';
 import {personalSettings,mountPersonalSettings,updatePersonalAudio} from './personal-settings.js';
 import {helpPanel} from './room-help.js';
@@ -227,7 +229,7 @@ function renderOverlay(s) {
  const menu=['settings','prefs','help','moreTools'].includes(s.modal);
  const back=s.menuPath?.length?'<button type="button" class="rt-icon-btn v7-back" data-room-action="backMenu" title="'+esc(s.t('menuBack'))+'" aria-label="'+esc(s.t('menuBack'))+'">'+icon('back',17)+'</button>':'';
  const language=menu?'':'<button type="button" class="rt-dialog-language" data-room-action="language">'+(s.ctx.lang==='en'?'中文':'English')+'</button>';
- const animation=result&&result.live&&s.prefs.motion&&Date.now()-s.resultOpenedAt<680;
+ const animation=result&&result.live&&document.documentElement.dataset.motion!=='off'&&Date.now()-s.resultOpenedAt<680;
  return '<dialog class="rt-dialog '+(result?'rt-result-dialog ':'')+(animation?'rt-flip-in':'')+'" data-room-dialog data-modal="'+esc(s.modal)+'"'
    +(result?' data-result-kind="'+esc(result.kind)+'"':'')+' aria-labelledby="rt-modal-title"><header>'+back+'<h2 id="rt-modal-title" tabindex="-1">'+esc(m[0])+'</h2>'+language+'<button type="button" class="rt-icon-btn" data-room-action="close" aria-label="'+esc(s.t('close'))+'">'+icon('cross',19)+'</button></header><div class="rt-dialog-body" data-room-scroll="modal">'+m[1]+(s.modalError?'<p class="rt-form-error" role="alert">'+esc(translate(s.modalError,s.ctx.lang))+'</p>':'')+'</div></dialog>';
 }
@@ -319,7 +321,7 @@ function draw(s){
  const active=document.activeElement,hadFocus=active&&root.contains(active);
  let focusKey='',focusVal='',selStart=null,selEnd=null;
  if(hadFocus){
-   for(const k of ['data-personal-language','data-personal-voice','data-personal-ai','data-personal-mic-device','data-personal-speaker-device','data-personal-volume','data-records-tab','data-record-summary','data-ledger-link','data-records-resize','data-records-collapse','data-records-open','data-records-close','data-records-notes','data-known-player','data-private-seat','data-lobby-seat','data-public-seat','data-plaque-player','data-draft-seat','data-open-vote','data-open-mission','data-room-input','data-unban','data-note-id','data-seat-id','data-room-action','data-kick','data-edit-bot','data-settings-tab']){
+   for(const k of ['data-open-theme-panel','data-theme-choice','data-appearance-setting','data-appearance-reset','data-personal-language','data-personal-voice','data-personal-ai','data-personal-mic-device','data-personal-speaker-device','data-personal-volume','data-records-tab','data-record-summary','data-ledger-link','data-records-resize','data-records-collapse','data-records-open','data-records-close','data-records-notes','data-known-player','data-private-seat','data-lobby-seat','data-public-seat','data-plaque-player','data-draft-seat','data-open-vote','data-open-mission','data-room-input','data-unban','data-note-id','data-seat-id','data-room-action','data-kick','data-edit-bot','data-settings-tab']){
      if(active.hasAttribute(k)){focusKey=k;focusVal=active.getAttribute(k);break;}
    }
    if(active.tagName==='INPUT'||active.tagName==='TEXTAREA'){selStart=active.selectionStart;selEnd=active.selectionEnd;}
@@ -332,7 +334,7 @@ function draw(s){
  const ended=v.phase==='ended',lobby=v.phase==='lobby',local=!!(s.ctx.local||s.ctx.session?.local);
  layoutShell(s);
  const shell=root.querySelector('.rt-shell');
- shell.className='rt-shell v4-workspace'+(s.prefs.motion?'':' rt-no-motion')+(s.drawer?' rr-drawer-open':'')+(s.collapsed?' rr-folded':'');
+ shell.className='rt-shell v4-workspace'+(document.documentElement.dataset.motion==='off'?' rt-no-motion':'')+(s.drawer?' rr-drawer-open':'')+(s.collapsed?' rr-folded':'');
  shell.lang=s.ctx.lang==='en'?'en':'zh-CN';
  shell.dataset.roomPhase=v.phase;
  if(v.phase==='missionReveal'&&v.reveal?.kind==='mission')shell.dataset.questResult=v.reveal.success?'success':'failure';else delete shell.dataset.questResult;
@@ -410,10 +412,17 @@ function closeLocalDialog(s){
  s.modal=null;s.modalError=null;
 }
 function setup(root){
- const s={root,v:null,ctx:null,t:null,stamp:'',tab:'overview',modal:null,form:null,target:'',busy:false,chatDraft:'',notes:{},records:new Set(),closedRecords:new Set(),scrollMem:{},width:clampWidth(read('avalon.records.width',33.33)),collapsed:!!read('avalon.records.collapsed',false),drawer:false,prefs:read('avalon.play.preferences',{sound:false,motion:!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches})};
+ const s={root,v:null,ctx:null,t:null,stamp:'',tab:'overview',modal:null,form:null,target:'',busy:false,chatDraft:'',notes:{},records:new Set(),closedRecords:new Set(),scrollMem:{},width:clampWidth(read('avalon.records.width',33.33)),collapsed:!!read('avalon.records.collapsed',false),drawer:false,prefs:{sound:read('avalon.play.preferences',{})?.sound===true,motion:appearance().motion!=='off'}};
  states.set(root,s);
  s.dictReview=null;s.settingsTab='roomInfo';s.menuPath=[];
  const events=new AbortController();s.events=events;
+ window.addEventListener('avalon:appearance',()=>{
+   s.prefs.motion=appearance().motion!=='off';
+   root.querySelector('.rt-shell')?.classList.toggle('rt-no-motion',document.documentElement.dataset.motion==='off');
+   const toggle=root.querySelector('[data-room-input="motion"]');
+   if(toggle)toggle.checked=s.prefs.motion;
+   mountAppearance(root.querySelector('[data-personal-group="appearance"]'),s.ctx?.lang||'zh');
+ },{signal:events.signal});
  const media=window.matchMedia('(max-width:760px)');s.narrow=media.matches;
  media.addEventListener('change',e=>{s.narrow=e.matches;s.drawer=false;
    if(!s.narrow && s.modal==='moreTools')closeLocalDialog(s);
@@ -491,7 +500,8 @@ function setup(root){
    if(key==='seatNumber'){pickBotDestination(s,Number(el.value));draw(s);return}
    if(key==='quest'){act(s,'draft',{quest:Number(el.value),team:[]});return}
    if(s.modal==='prefs'&&['sound','motion'].includes(key)){
-     s.prefs[key]=el.checked;write('avalon.play.preferences',s.prefs);if(key==='sound'&&el.checked)sound();draw(s);return;
+     if(key==='motion'){changeAppearance('motion',el.checked?'subtle':'off');return;}
+     s.prefs.sound=el.checked;write('avalon.play.preferences',s.prefs);if(el.checked)sound();draw(s);return;
    }
    if(s.modal==='settings'&&key){
      if(key==='turnPreset'){

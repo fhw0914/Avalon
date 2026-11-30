@@ -104,6 +104,7 @@ function privateMark(s,p) {
 function seatState(v,p,teamStage=teamState(v)) {
   const classes=[];
   if(p.id===v.me)classes.push('own');
+  if(p.id===v.hostId)classes.push('room-host');
   if(p.id===v.leaderId)classes.push('leader');
   if(v.settings.voiceMode!=='free'&&p.id===v.discussion?.speakerId)classes.push('turn-current');
   if(!p.online)classes.push('away');
@@ -117,6 +118,7 @@ function publicStatus(s,p,states) {
   const {v,t}=s;
   const labels=[];
   if(states.includes('own'))labels.push(t('you'));
+  if(states.includes('room-host'))labels.push(t('host'));
   if(p.isBot||p.botControlled)labels.push(t(p.isBot?'bot':'botControlled'));
   if(states.includes('leader'))labels.push(t('leader'));
   if(states.includes('initial-member'))labels.push(t('initialSquad'));

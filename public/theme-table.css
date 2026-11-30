@@ -1,0 +1,303 @@
+/* Seating geometry stays in table-v3.css. These finishes are painted on the existing disc. */
+:root {
+  --v8-grain: url("./art/table.webp");
+  --v8-surface: #624128;
+  --v8-surface-face: linear-gradient(135deg, #eab46b10, transparent 52%, #190e0a48), var(--v8-grain);
+  --v8-surface-scale: 100% 100%;
+}
+:root[data-surface=mahogany] {
+  --v8-surface: #622f28;
+  --v8-surface-face: linear-gradient(124deg, #87333683, #310e1a8c 57%, #7b272854), var(--v8-grain);
+}
+:root[data-surface=stone] {
+  --v8-surface: #41464a;
+  --v8-surface-face:
+    linear-gradient(148deg, transparent 29%, #bec4b946 29.35%, #262c3080 29.7%, transparent 30.3%, transparent 80%, #c9c6ac27 80.2%, transparent 81%),
+    linear-gradient(18deg, transparent 56%, #9cabb13d 56.3%, #151c2366 56.6%, transparent 57.3%),
+    radial-gradient(ellipse at 20% 25%, #687176 0%, transparent 52%),
+    radial-gradient(ellipse at 78% 79%, #505c62, #313a40 67%);
+}
+:root[data-surface=leather] {
+  --v8-surface: #4a3026;
+  --v8-surface-face:
+    radial-gradient(ellipse at 32% 22%, #cf99642b, transparent 66%),
+    radial-gradient(ellipse at 55% 70%, #0e07074f 1px, transparent 1.7px),
+    radial-gradient(ellipse at 71% 49%, #b67a4c38 .6px, transparent 1.55px),
+    linear-gradient(116deg, #714b34, #4d3025 52%, #392921);
+  --v8-surface-scale: 100% 100%, 4px 5px, 7px 4px, 100% 100%;
+}
+:root[data-surface=blue] {
+  --v8-surface: #1c3853;
+  --v8-surface-face:
+    radial-gradient(ellipse at 35% 13%, #7095be49, transparent 66%),
+    repeating-linear-gradient(30deg, #99b1c914 0 1px, transparent 1px 4px),
+    repeating-linear-gradient(120deg, #030e1c27 0 1px, transparent 1px 3px),
+    linear-gradient(128deg, #294a69, #132d48);
+}
+:root[data-surface=wine] {
+  --v8-surface: #62283a;
+  --v8-surface-face:
+    linear-gradient(34deg, transparent 47%, #e5a5a91c 49%, transparent 51%),
+    linear-gradient(-34deg, transparent 47%, #e5a5a91c 49%, transparent 51%),
+    repeating-linear-gradient(93deg, #17061029 0 1px, transparent 1px 4px),
+    radial-gradient(ellipse at 33% 20%, #843c4c, #582437 60%, #3c1d2a);
+  --v8-surface-scale: 27px 19px, 27px 19px, 100% 100%, 100% 100%;
+}
+:root[data-surface=gilt] {
+  --v8-surface: #455044;
+  --v8-surface-face:
+    radial-gradient(ellipse at 50% 100%, transparent 61%, #e4c88332 65%, transparent 70%),
+    radial-gradient(ellipse at 0 0, transparent 61%, #d7ba7b26 65%, transparent 70%),
+    repeating-linear-gradient(7deg, transparent 0 2px, #0c1f1b35 2px 3px),
+    radial-gradient(ellipse at 29% 18%, #62644e, #424f3f 54%, #283b33);
+  --v8-surface-scale: 22px 14px, 22px 14px, 100% 100%, 100% 100%;
+}
+:root[data-surface=plain] {
+  --v8-surface: #2b3438;
+  --v8-surface-face: linear-gradient(140deg,#42494a,#2a3337 58%,#20292d);
+}
+
+.v4-workspace {
+  --v8-rim-light: #e1c187;
+  --v8-rim: #9d7d4a;
+  --v8-rim-dark: #594832;
+  --v8-enamel: #294b4a;
+  --v8-chrome: var(--v8-panel,#222823);
+  --v8-type: var(--v8-ink,#f6ead5);
+  --v8-trim: var(--v8-gold,#e1c187);
+  --v8-caption: var(--v8-muted,#d4c7b1);
+  --v8-jewel: #d0ac65;
+  --v8-metal: linear-gradient(118deg,var(--v8-rim-dark),var(--v8-rim) 23%,var(--v8-rim-light) 40%,var(--v8-rim) 55%,var(--v8-rim-dark) 76%,var(--v8-rim) 94%);
+}
+[data-theme=templar] .v4-workspace {
+  --v8-rim-light: #e4d7b7; --v8-rim: #a6997c; --v8-rim-dark: #59584c;
+  --v8-enamel: #672f34; --v8-jewel: #d4a88c;
+}
+[data-theme=forest] .v4-workspace {
+  --v8-rim-light: #c6dfc1; --v8-rim: #899f84; --v8-rim-dark: #3e594e;
+  --v8-enamel: #204e48; --v8-jewel: #a8cfc2;
+}
+[data-theme=royal] .v4-workspace {
+  --v8-rim-light: #ffe0a1; --v8-rim: #c49c59; --v8-rim-dark: #79603b;
+  --v8-enamel: #453047; --v8-jewel: #ebc57d;
+}
+[data-theme=arena] .v4-workspace {
+  --v8-rim-light: #c6cdd1; --v8-rim: #929b9e; --v8-rim-dark: #4e5b60;
+  --v8-enamel: #303d46; --v8-jewel: #b5c8d5;
+}
+.v4-workspace[data-room-phase=reveal], .v4-workspace[data-room-phase=lady] { --v8-jewel: #b6bacf; }
+.v4-workspace[data-room-phase=discussion], .v4-workspace[data-room-phase=freeDiscussion] { --v8-jewel: #bad6c7; }
+.v4-workspace[data-room-phase=vote], .v4-workspace[data-room-phase=voteReveal] { --v8-jewel: #adc4e1; }
+.v4-workspace[data-room-phase=assassinate] { --v8-jewel: #d499a4; }
+.v4-workspace[data-quest-result=success], .v4-workspace[data-winning-side=good] { --v8-jewel: #f1d68f; }
+.v4-workspace[data-quest-result=failure], .v4-workspace[data-winning-side=evil] { --v8-jewel: #dfa294; }
+
+.v4-workspace .rt-round-board .rt-table-disc {
+  background-color: var(--v8-surface);
+  background-image: var(--v8-surface-face);
+  background-position: center;
+  background-repeat: repeat;
+  background-size: var(--v8-surface-scale);
+  border: 2px solid var(--v8-rim);
+  box-shadow: inset 0 1px 7px #160d0766, 0 1px 0 var(--v8-rim-light), 0 3px 0 var(--v8-rim-dark),
+    0 6px 0 #33291f, 0 8px 0 #1c1916, 0 12px 15px #090909b3, 0 19px 30px #09090980;
+}
+/* Three inset ellipses follow the wooden rim independently of the seat positions. */
+.v4-workspace .rt-table-disc::before, .v4-workspace .rt-table-disc::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.v4-workspace .rt-table-disc::before {
+  inset: 2.1% 1.6%;
+  border: 1px solid var(--v8-rim-dark);
+  box-shadow: inset 0 0 0 1px var(--v8-rim-light), 0 0 0 1px var(--v8-rim);
+}
+.v4-workspace .rt-table-disc::after {
+  inset: 6% 5.8%;
+  border: 1px solid #dec9a386;
+  box-shadow: inset 0 0 0 2px #20170f5c, inset 0 0 0 3px #e7d9b341;
+}
+.v4-workspace .rt-round-board .rt-table-filigree {
+  display: block;
+  inset: 3.3% 2.8%;
+  border: 2px dotted var(--v8-rim);
+  opacity: .84;
+  pointer-events: none;
+}
+.v4-workspace .rt-round-board .rt-round-seal {
+  display: grid;
+  place-self: center;
+  place-items: center;
+  position: relative;
+  width: clamp(43px,13cqw,100px);
+  height: auto;
+  aspect-ratio: 1;
+  color: var(--v8-rim-light);
+  border: 4px double var(--v8-rim);
+  outline: 1px solid #161310;
+  outline-offset: 1px;
+  background: radial-gradient(circle at 36% 24%, #ffffff16, transparent 70%), var(--v8-enamel);
+  box-shadow: inset 0 0 0 2px #17171194, inset 0 0 0 3px var(--v8-rim),
+    0 0 0 3px var(--v8-rim), 0 0 0 4px #271d14, 0 3px 5px #100b0990;
+}
+.v4-workspace .rt-round-seal svg { width: 48%; height: 48%; opacity: .95; }
+.v4-workspace .rt-round-seal::before {
+  content: "";
+  position: absolute;
+  inset: 10%;
+  border: 1px dashed var(--v8-rim);
+  border-radius: 50%;
+}
+:root:is([data-surface=oak],[data-surface=mahogany]) .rt-round-board .rt-round-seal,
+.v4-workspace .rt-round-board:has(.rt-team-center) .rt-round-seal {
+  visibility: hidden; /* The timber already carries a carved chalice. */
+}
+:root[data-surface=leather] .rt-round-board .rt-table-filigree { border-style: dashed; }
+:root[data-surface=gilt] .rt-round-board .rt-table-filigree { border: 4px double var(--v8-rim-light); }
+:root[data-surface=plain] .rt-round-board .rt-table-filigree { display: none; }
+
+.v4-workspace .v4-top, .v4-workspace .v4-dock, .v4-workspace .rr-panel, .v4-workspace .rr-collapsed {
+  color: var(--v8-type);
+  background: linear-gradient(110deg,#ffffff06,transparent 45%), var(--v8-chrome);
+  border-color: var(--v8-edge,#756345);
+}
+.v4-workspace .v4-top { box-shadow: inset 0 2px 0 var(--v8-jewel), 0 4px 10px #08090738; }
+.v4-workspace .v4-room-id > svg, .v4-workspace .rt-table-heading .rt-icon { color: var(--v8-trim); }
+.v4-workspace .v4-dock { box-shadow: inset 0 1px 0 #f0d6a52e, 0 -2px 11px #090a0833; }
+.v4-workspace .rr-panel { box-shadow: inset 3px 0 0 var(--v8-rim-dark), inset 5px 0 0 #ddd3b318, 0 4px 14px #13120955; }
+.v4-workspace .rr-heading, .v4-workspace .rr-collapsed {
+  background: linear-gradient(100deg,#ffffff0b,transparent 65%), var(--v8-chrome);
+}
+.v4-workspace .rr-heading { border-bottom-color: var(--v8-edge,#756345); }
+.v4-workspace .rr-heading h2 { color: var(--v8-type); }
+.v4-workspace .rr-heading h2 .rt-icon, .v4-workspace .rr-tabs button[aria-selected=true] { color: var(--v8-trim); }
+.v4-workspace .rr-tabs button[aria-selected=true] { border-bottom-color: var(--v8-rim); }
+.v4-workspace .v4-top .v4-tool { color: var(--v8-type); border-color: var(--v8-edge,#756345); }
+.v4-workspace .v4-top .v4-tool:hover { border-color: var(--v8-trim); }
+
+/* The private intel badge, nomination shield, speaker ring and Leader crown retain their own state colors. */
+.v4-workspace .rt-round-board .rt-seat.occupied:not(:where(.in-team,.leader,.turn-current,.voice-speaking,.ai-speech-active)) {
+  color: #f5efdf;
+  background: linear-gradient(178deg,#ffffff0b,#00000022), var(--v8-chrome);
+  border-color: var(--v8-rim);
+}
+.v4-workspace .rt-round-board .rt-seat-plaque:not(.in-team) {
+  color: #252019;
+  background: radial-gradient(ellipse at 34% 20%, #fbf2d7, var(--v8-rim-light) 46%, var(--v8-rim) 94%);
+  border-color: var(--v8-rim-light);
+  box-shadow: inset 0 0 0 1px var(--v8-rim-dark), inset 0 0 0 3px var(--v8-rim-light),
+    inset 0 0 0 4px var(--v8-rim-dark), 0 2px 4px #14100bbc;
+}
+.v4-workspace .rt-round-board .rt-seat-plaque.room-host::before {
+  content: "";
+  position: absolute;
+  left: -3px;
+  bottom: -2px;
+  width: clamp(10px,2cqw,14px);
+  height: clamp(11px,2.1cqw,15px);
+  clip-path: polygon(0 0,100% 0,100% 61%,64% 58%,55% 76%,19% 73%,19% 100%,0 100%);
+  background: linear-gradient(90deg,var(--v8-rim-light) 0 18%, #25414c 18% 39%, #bde4de 40% 56%, #375865 57% 87%, #e7d3a8 88%);
+  pointer-events: none;
+}
+.v4-workspace .rt-round-board .rt-plaque-crown {
+  background: #3f2d13;
+  color: #ffe297;
+  border: 1px solid #e2bc70;
+}
+.v4-workspace .rt-team-center {
+  box-shadow: inset 0 0 0 1px #ffdf9230, 0 2px 8px #080705b0;
+}
+.v4-workspace .rt-team-center[data-team-state=final] > strong { color: #ffebb0; }
+.v4-workspace .rt-team-center .rt-team-digits > b { font-variant-numeric: tabular-nums; }
+
+.v4-workspace .rt-dialog {
+  border-color: var(--v8-rim);
+  color: var(--v8-type);
+  background-color: var(--v8-chrome);
+  box-shadow: 0 0 0 1px #10100e, 0 14px 60px #070707a1;
+}
+.v4-workspace .rt-dialog > header {
+  border-bottom-color: var(--v8-rim-dark);
+  background: linear-gradient(90deg,#ffffff09,transparent), var(--v8-chrome);
+}
+.v4-workspace .rt-dialog[data-modal=role] .rt-character {
+  border: 3px double var(--v8-rim);
+  background: linear-gradient(115deg,#18322f,#1a2725 63%);
+}
+.v4-workspace .rt-dialog[data-modal=role] .rt-character.evil {
+  background: linear-gradient(115deg,#502d32,#2b2429 63%);
+}
+.v4-workspace .rt-character-art { border: 2px solid var(--v8-rim); }
+.v4-workspace .rt-character-art::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 1px solid #f2ddb376;
+  pointer-events: none;
+}
+.v4-workspace .rt-vote-card {
+  border-style: double;
+  border-width: 3px;
+  border-color: #87aa8a;
+  background: linear-gradient(150deg,#31463a,#1c2c27);
+}
+.v4-workspace .rt-vote-card.no { border-color: #a77d73; background: linear-gradient(150deg,#563431,#302326); }
+.v4-workspace .rt-vote-back { background: repeating-linear-gradient(45deg,#a48a4e26 0 1px,transparent 1px 8px),#29322d; }
+.v4-workspace .rt-reveal-hero, .v4-workspace .v4-event-head { border-inline-start: 3px solid var(--v8-jewel); }
+.v4-workspace .rt-reveal-seal { border: 3px double currentColor; }
+.v4-workspace .rt-dialog .rt-primary, .v4-workspace .v4-dock .rt-primary {
+  color: #261f14;
+  background: linear-gradient(160deg,#f2dcac,#c6a269);
+  border-color: #d3b57c;
+  text-shadow: none;
+}
+.v4-workspace .rt-dialog .rt-primary:disabled, .v4-workspace .v4-dock .rt-primary:disabled { opacity: .57; }
+
+@media (max-width:760px) {
+  :root { --v8-grain: url("./art/table-small.webp"); }
+  .v4-workspace .rt-round-board .rt-table-disc { box-shadow: inset 0 0 0 1px #e1bc7426, 0 3px 0 #4c3d2c, 0 6px 9px #060606ab; }
+  .v4-workspace .rt-round-board .rt-table-filigree { border-width: 1px; }
+  .v4-workspace .rt-round-board .rt-round-seal { border-width: 2px; }
+}
+:root[data-quality=low] .v4-workspace .rt-round-board .rt-table-disc {
+  background-image: none;
+  box-shadow: inset 0 0 0 2px #e7ddc51c, 0 3px 0 #25221f;
+  filter: none;
+}
+:root[data-quality=low] .v4-workspace .rt-table-disc::before,
+:root[data-quality=low] .v4-workspace .rt-table-disc::after,
+:root[data-quality=low] .v4-workspace .rt-table-filigree,
+:root[data-theme=arena] .v4-workspace .rt-table-disc::before,
+:root[data-theme=arena] .v4-workspace .rt-table-filigree { display: none; }
+:root[data-quality=low] .v4-workspace .rt-round-board .rt-round-seal {
+  visibility: visible;
+  outline: none;
+  box-shadow: none;
+  background: var(--v8-enamel);
+}
+:root[data-quality=low] .v4-workspace .rt-round-board:has(.rt-team-center) .rt-round-seal { visibility: hidden; }
+:root[data-quality=low] .v4-workspace .rt-round-seal::before { display: none; }
+:root[data-effects=off] .v4-workspace .rt-round-board .rt-table-disc { filter: none; }
+:root[data-contrast=high] .v4-workspace .rt-seat,
+:root[data-contrast=high] .v4-workspace .rt-team-center,
+:root[data-contrast=high] .v4-workspace .rr-panel,
+:root[data-contrast=high] .v4-workspace .v4-top,
+:root[data-contrast=high] .v4-workspace .v4-dock,
+:root[data-contrast=high] .v4-workspace .rt-dialog,
+:root[data-contrast=high] .v4-workspace .rt-dialog > header {
+  background: #111517;
+  color: #fff;
+}
+:root[data-contrast=high] .v4-workspace .rr-tabs button:not([aria-selected=true]),
+:root[data-contrast=high] .v4-workspace .rr-muted,
+:root[data-contrast=high] .v4-workspace .rt-muted { color: #e5e5dc; }
+:root[data-contrast=high] .v4-workspace .rt-round-board .rt-seat.occupied {
+  background-image: none;
+  background-color: #15191b;
+  color: #fff;
+}
+:root[data-contrast=high] .v4-workspace .rt-round-board .rt-seat.in-team { border-color: #ffe086; }
+:root[data-contrast=high] .v4-workspace .rt-round-board .rt-seat.turn-current { outline: 2px dashed #fff; }
+:root[data-contrast=high] .v4-workspace .rt-round-board .rt-seat:is(.voice-speaking,.ai-speech-active) { outline: 2px solid #a5ffd7; }
