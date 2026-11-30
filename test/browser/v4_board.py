@@ -62,7 +62,11 @@ def seats(state):
 
 async def take_seat(client,number):
     from table import perform
-    return await perform(client.page,'takeSeat',locator=client.page.locator(f'[data-lobby-seat="{number}"]'))
+    tile=client.page.locator(f'[data-lobby-seat="{number}"]')
+    if await tile.get_attribute('data-seat-occupant'):
+        await tile.click()
+        return await perform(client.page,'manageSwap','takeSeat')
+    return await perform(client.page,'takeSeat',locator=tile)
 
 
 async def same_seat_race(first, second):
@@ -96,7 +100,7 @@ async def same_seat_race(first, second):
     for client in members:
         # The losing tab either received SEAT_CHANGED or already saw the occupancy.
         # A dialog proposing a human swap must never move either seat by itself.
-        modal=client.page.locator('dialog[open][data-modal="askSeatSwap"]')
+        modal=client.page.locator('dialog[open]:is([data-modal="askSeatSwap"],[data-modal="managePlayer"])')
         if await modal.is_visible():await modal.locator('[data-room-action="close"]').first.click()
     print('PASS two independent clients raced for one empty seat, one seat changed.',flush=True)
 
@@ -109,6 +113,7 @@ async def requests(group,directory):
     target=before[guest.pid]
     async def create():
         await host.page.locator(f'[data-lobby-seat="{target}"]').click()
+        await control(host.page,'manageSwap').click()
         await perform(host.page,'requestSeatSwap')
         await expect(guest.page.locator('[data-seat-request="swap"]:visible').first).to_be_visible()
         assert (await watch.state())['private']['seatRequest'] is None

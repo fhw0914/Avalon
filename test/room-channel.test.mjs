@@ -44,4 +44,16 @@ test('a seat subscribes to its own room, receives change notices and loses acces
   const left=once(invited.ws,'close');
   await post(path+'/action',{requestId:crypto.randomUUID(),action:{type:'leave'}},guest.token);
   assert.equal((await left)[0],1008);
+  const second=await post(path+'/join',{name:'Second guest'});
+  const removed=await open(host.code,second.token);
+  const kicked=once(removed.ws,'close');
+  await post(path+'/action',{requestId:crypto.randomUUID(),action:{type:'kick',target:second.playerId,phaseId:first.result.state.phaseId}},host.token);
+  const [kickCode,kickReason]=await kicked;
+  assert.equal(kickCode,1008);assert.equal(kickReason.toString(),'REMOVED');
+  assert.equal((await open(host.code,second.token)).first.error,'REMOVED');
+  const closed=once(ws,'close');
+  await post(path+'/action',{requestId:crypto.randomUUID(),action:{type:'closeRoom',phaseId:first.result.state.phaseId}},host.token);
+  const [closeCode,closeReason]=await closed;
+  assert.equal(closeCode,1008);assert.equal(closeReason.toString(),'ROOM_NOT_FOUND');
+  assert.equal((await open(host.code,host.token)).first.error,'ROOM_NOT_FOUND');
 });

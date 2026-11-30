@@ -92,6 +92,8 @@ function closeNode(n){try{n?.disconnect();}catch{/* already disconnected */}}
 // The server grants a 20-second lease; silence media before that grant can expire.
 const leaseMs=16000;
 const settledSignalMs=8000;
+const speechActivityInterval=60_000;
+const humanSeat=p=>!p.isBot&&!p.botControlled&&!p.accessRevoked;
 let current=null;
 
 export function disconnectVoice() {
@@ -116,13 +118,14 @@ if(typeof window!=='undefined'){
   window.addEventListener('avalon:voice-handoff-rejected',()=>{if(current){current.handoffEpoch='';current.schedule(0);current.paint();}});
 }
 
-class VoiceRoom {
+export class VoiceRoom {
   constructor(code,me){
     this.code=code;this.me=me;this.peers=new Map();this.volumes=new Map();this.audioPool=[];this.humanSpeaking=false;
     this.outputMode='auto';this.devices=[];this.device='';this.speakerMuted=false;this.expanded=false;
     this.clientId='';this.epoch='';this.cursor=0;this.outbox=[];this.signalRetries=[];this.generation=0;
     this.iceServers=[];this.lastSync=0;this.needJoin=true;this.permission='unknown';
     this.joined=false;this.testing=false;this.busyMic=false;this.micSeq=0;
+    this.localSpeechAt=0;this.lastSpeechReport=0;
     this.autoResume=false;this.micIntent=false;this.micGranted=false;this.pendingEpoch='';
     this.autoAttempt='';this.autoChecking='';this.handoffEpoch='';this.checkTone=null;
     this.preferenceKey='avalon.voice.'+code+'.'+me;
@@ -134,6 +137,16 @@ class VoiceRoom {
   t(key){return strings[key]?.[this.context?.lang==='en'?1:0]??key;}
   update(host,view,context){
     const first=!this.view;
+    if(this.peers.size||this.inFlight){
+      const humans=new Set(view.players.filter(humanSeat).map(p=>p.id));
+      for(const id of this.peers.keys())if(!humans.has(id)){
+        this.drop(id);this.inFlight?.removedPeers.add(id);
+      }
+      // A signal poll already in flight must not recreate a removed seat's connection.
+      if(this.inFlight)for(const player of this.view?.players??[]){
+        if(!humans.has(player.id))this.inFlight.removedPeers.add(player.id);
+      }
+    }
     this.view=view;this.context=context;
     if(this.panel.parentNode!==host)host.replaceChildren(this.panel);
     const next=view.voice;
@@ -463,7 +476,7 @@ class VoiceRoom {
     return this.monoInput.stream.getAudioTracks()[0];
   }
   stopInput(){
-    this.micSeq++;this.busyMic=false;this.autoChecking='';clearTimeout(this.testEnd);
+    this.micSeq++;this.busyMic=false;this.localSpeechAt=0;this.autoChecking='';clearTimeout(this.testEnd);
     this.input?.getTracks().forEach(t=>{t.enabled=false;t.onended=null;t.stop();});
     if(this.monoInput){
       this.monoInput.stream.getTracks().forEach(t=>t.stop());
@@ -553,7 +566,7 @@ class VoiceRoom {
   async sync(){
     if(this.quotaBlocked||!this.joined||!fresh(this.policy)||this.inFlight||this.context.offline||this.expiredEpoch===this.epoch||this.handoffEpoch===this.epoch)return;
     const generation=this.generation;
-    this.inFlight={generation};
+    this.inFlight={generation,removedPeers:new Set()};
     let batch=[];
     if(!this.verifySignalSeat){
       while(this.signalRetries.length&&!batch.length){
@@ -564,7 +577,14 @@ class VoiceRoom {
     this.verifySignalSeat=false;
     let pause=1000;
     try{
-      const response=await this.post({join:this.needJoin,config:this.needJoin,after:this.cursor,signals:batch});
+      const fields={join:this.needJoin,config:this.needJoin,after:this.cursor,signals:batch};
+      const now=Date.now();
+      if(this.localSpeechAt&&now-this.localSpeechAt<leaseMs&&now-this.lastSpeechReport>=speechActivityInterval&&
+          this.micIntent&&this.sendTrack?.enabled&&!this.testing&&this.allowed()){
+        // Activity rides the normal signaling request. Keep only a local timestamp.
+        fields.speaking=true;this.lastSpeechReport=now;this.localSpeechAt=0;
+      }
+      const response=await this.post(fields);
       if(current!==this||generation!==this.generation||response.voice?.epoch!==this.epoch)return;
       if (this.needJoin) this.negotiateUntil=Date.now()+6500;
       this.lastSync=Date.now();this.needJoin=false;this.networkLost=false;this.retryDelay=0;this.policy=response.voice;
@@ -576,7 +596,9 @@ class VoiceRoom {
       if(!this.policy.canSend&&this.input&&!this.testing)this.stopInput();
       this.maybeCapture();
       const keys=new Set(batch.map(m=>m.key));this.outbox=this.outbox.filter(m=>!keys.has(m.key));
-      const peers=response.peers.filter(p=>p.id!==this.me&&(!this.policy.speakerId||this.policy.speakerId===this.me||this.policy.speakerId===p.id));
+      const blockedPeers=this.inFlight.removedPeers;
+      for(const player of this.view.players)if(!humanSeat(player))blockedPeers.add(player.id);
+      const peers=response.peers.filter(p=>p.id!==this.me&&!blockedPeers.has(p.id)&&(!this.policy.speakerId||this.policy.speakerId===this.me||this.policy.speakerId===p.id));
       const known=new Map(peers.map(p=>[p.id,p.clientId]));
       for(const [id,p] of this.peers)if(known.get(id)!==p.clientId)this.drop(id);
       for(const member of peers)if(!this.peers.has(member.id))this.addPeer(member);
@@ -780,7 +802,10 @@ class VoiceRoom {
     const levels=new Map();
     const ownLevel=this.level(this.localGraph);
     this.meter.value=ownLevel;
-    if(this.input&&!this.testing&&this.allowed())levels.set(this.me,ownLevel);
+    if(this.input&&!this.testing&&this.allowed()){
+      levels.set(this.me,ownLevel);
+      if(ownLevel>.075&&this.micIntent&&this.sendTrack?.enabled&&this.audioContext?.state==='running')this.localSpeechAt=Date.now();
+    }
     for(const [id,p] of this.peers){
       if(p.checkAfter&&Date.now()>=p.checkAfter)this.checkConnection(p);
       if(p.graph&&this.audioContext?.state==='running'&&speakerAllowed(this.policy,id)){

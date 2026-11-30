@@ -2,16 +2,17 @@
 // Each state and signaling message reuses the HTTP API's current seat authorization.
 const listeners = new Map();
 
-export function roomChanged(code, revision, players) {
-  for (const notify of listeners.get(code) || []) notify(revision,players);
+export function roomChanged(code, revision, players, reason='ACCESS', generation) {
+  for (const notify of listeners.get(code) || []) notify(revision,players,reason,generation);
 }
 
 export function attachRoomChannel(socket, code, readState, signal) {
-  let authenticated = false, token = '', playerId, closed = false, seen = -1;
+  let authenticated = false, token = '', identity, playerId, generation, closed = false, seen = -1;
   let lastHint = -1, pending = 0, sequence = Promise.resolve();
   const send = data => { if (!closed) socket.send(JSON.stringify(data)); };
-  const notify = (rev,players) => {
-    if (!players.some(p=>p.id===playerId)) {try {close();} catch {stop();} return;}
+  const notify = (rev,players,reason,changedGeneration) => {
+    if(generation && changedGeneration && generation!==changedGeneration)return;
+    if (!players.some(p=>p.id===playerId && !p.accessRevoked)) {try {close(reason);} catch {stop();} return;}
     if (!authenticated || rev <= seen || rev <= lastHint) return;
     // Only revision hints use isolate-local fan-out. The client's periodic read
     // also covers peers on another Worker and timer-driven transitions.
@@ -26,7 +27,7 @@ export function attachRoomChannel(socket, code, readState, signal) {
     if (group?.size===0) listeners.delete(code);
     token='';
   };
-  const close = () => { try { socket.close(1008,'Room session closed'); } finally { stop(); } };
+  const close = (reason='ACCESS') => { try { socket.close(1008,reason); } finally { stop(); } };
   const authTimeout = setTimeout(() => {if (!authenticated) close();},7000);
   authTimeout.unref?.();
   async function process(raw) {
@@ -38,15 +39,15 @@ export function attachRoomChannel(socket, code, readState, signal) {
     try {
       if (!authenticated) {
         if(msg.op!=='open'||typeof msg.token!=='string'||!/^[a-f0-9]{64}$/.test(msg.token)) return close();
-        token=msg.token;
-        const state=await readState(token);
+        token=msg.token;identity=msg.identity;
+        const state=await readState(token,identity);
         if(closed)return;
-        authenticated=true; playerId=state.playerId; seen=state.revision;clearTimeout(authTimeout);
+        authenticated=true; playerId=state.playerId; generation=state.state?.lifecycle?.generation; seen=state.revision;clearTimeout(authTimeout);
         if(!listeners.has(code))listeners.set(code,new Set());
         listeners.get(code).add(notify);
         send({id:msg.id,result:state});
       } else if (msg.op==='state') {
-        const state=await readState(token);
+        const state=await readState(token,identity);
         seen=state.revision;
         send({id:msg.id,result:state});
       } else if(msg.op==='voice' && msg.body && typeof msg.body==='object' && !Array.isArray(msg.body)) {
@@ -56,7 +57,7 @@ export function attachRoomChannel(socket, code, readState, signal) {
     } catch(error) {
       const quota=error.code?.startsWith('QUOTA_');
       try { send({id:msg.id,error:error.code||'UNAVAILABLE',...(quota?{resetAt:error.resetAt??null,reason:error.reason??error.code}:{})}); } catch { stop(); }
-      if(!authenticated || error.code==='QUOTA_STOPPED' || error.code==='QUOTA_ROOM_DORMANT' || (msg.op==='state' && ['ACCESS','ROOM_NOT_FOUND'].includes(error.code))) close();
+      if(!authenticated || error.code==='QUOTA_STOPPED' || error.code==='QUOTA_ROOM_DORMANT' || (msg.op==='state' && ['ACCESS','REMOVED','ROOM_NOT_FOUND'].includes(error.code))) close();
     }
   }
   socket.addEventListener('message',event=>{

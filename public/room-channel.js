@@ -33,7 +33,7 @@ export function openRoomChannel(origin,seat,onState,onChange,onServiceError=()=>
     openTimer=setTimeout(()=>ws.close(),8000);
     ws.onopen=async()=>{
       try {
-        const data=await send('open',{token:seat.token});
+        const data=await send('open',{token:seat.token,identity:seat.identity});
         if(stopped||socket!==ws)return;
         clearTimeout(openTimer);ready=true;authenticated=true;backoff=3000;onState(data);
       } catch { if(socket===ws)ws.close(); }
@@ -49,7 +49,7 @@ export function openRoomChannel(origin,seat,onState,onChange,onServiceError=()=>
       q.reject(error);
       onServiceError(msg,q.op);
       if(q.op==='open' || ['QUOTA_STOPPED','QUOTA_ROOM_DORMANT'].includes(msg.error) ||
-          (q.op==='state'&&['ACCESS','ROOM_NOT_FOUND'].includes(msg.error))) close(msg.error);
+          (q.op==='state'&&['ACCESS','REMOVED','ROOM_NOT_FOUND'].includes(msg.error))) close(msg.error);
     };
     ws.onclose=event=>{
       if(socket!==ws)return;
@@ -57,7 +57,7 @@ export function openRoomChannel(origin,seat,onState,onChange,onServiceError=()=>
       for(const q of requests.values()){clearTimeout(q.timer);q.reject(new Error('NETWORK'));}
       requests.clear();
       if(event?.code===1008 && authenticated && !stopped){
-        stopped=true;onServiceError({error:'ACCESS'},'state');return;
+        stopped=true;onServiceError({error:['ROOM_NOT_FOUND','REMOVED'].includes(event.reason)?event.reason:'ACCESS'},'state');return;
       }
       // An opaque failed upgrade can be a quota or access denial. Fall back to the
       // existing authenticated state request instead of retrying unadmitted handshakes.

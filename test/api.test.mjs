@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createLocalServer, openLocalDatabase } from '../server/local.mjs';
 import { handleApi } from '../server/api.mjs';
 import { applyAction } from '../server/game.mjs';
+import { sweepLifecycle } from '../server/lifecycle.mjs';
 
 async function serve(t, options = {}) {
   const app = createLocalServer({ databasePath: ':memory:', ...options });
@@ -177,7 +178,7 @@ test('room isolation, revoked seats, restricted browser origins and bounded inpu
   assert.equal((await c.state(b)).players.length,1);
   assert.equal((await c.action(joined,{type:'settings',settings:{capacity:10}})).body.error,'HOST_ONLY');
   await c.act(a,{type:'kick',target:joined.playerId});
-  assert.equal((await c.get(joined)).body.error,'ACCESS');
+  assert.equal((await c.get(joined)).body.error,'REMOVED');
   const text = JSON.stringify(await c.state(a));
   assert.equal(text.includes(a.token),false);
   assert.equal(text.includes(joined.token),false);
@@ -512,4 +513,102 @@ test('subscribers see every draft edit, including empty teams, the locked ballot
   assert.deepEqual(verdict.reveal.finalTeam,[b,d]);
   assert.deepEqual(verdict.history[0].teamChanges,{added:[d],removed:[a]});
   for (const ws of peers) ws.terminate();
+});
+
+
+test('HTTP moderation revokes the seat and voice session, enforces room-scoped bans and transfers on consent', async t=>{
+  const {origin}=await serve(t);
+  const c=http(origin);
+  const a=await c.create('A');
+  const identity='ab'.repeat(32);
+  const join=(code,name)=>c.request('/'+code+'/join',null,{name,identity});
+  const b=await c.ok(join(a.code,'B')), d=await c.join(a.code,'D');
+  const voice=(seat,client,epoch,extra={})=>c.request('/'+seat.code+'/voice',seat.token,{clientId:client,epoch,...extra});
+  const clientA=crypto.randomUUID(), clientB=crypto.randomUUID(), phaseId=a.state.phaseId, epoch=a.state.voice.epoch;
+  await c.ok(voice(a,clientA,epoch,{join:true}));
+  await c.ok(voice(b,clientB,epoch,{join:true}));
+  assert.deepEqual((await c.ok(voice(a,clientA,epoch))).peers.map(p=>p.id),[b.playerId]);
+  assert.equal((await c.action(d,{type:'kick',target:b.playerId,phaseId})).body.error,'HOST_ONLY');
+  const removed=(await c.act(a,{type:'kick',target:b.playerId,ban:true,phaseId})).state;
+  assert.ok(removed.players.every(p=>p.id!==b.playerId));
+  assert.equal((await c.get(b)).body.error,'REMOVED');
+  assert.equal((await c.action(b,{type:'ready',ready:true})).body.error,'REMOVED');
+  assert.equal((await voice(b,clientB,epoch)).status,403);
+  assert.deepEqual((await c.ok(voice(a,clientA,epoch))).peers,[]);
+  assert.equal((await join(a.code,'Different name')).body.error,'ROOM_BANNED');
+  assert.equal((await c.request('/'+a.code+'/join',null,{name:'No identity'})).body.error,'IDENTITY_REQUIRED');
+  const other=await c.create('Second room');
+  await c.ok(join(other.code,'Different name'));
+  const ban=removed.private.bans[0];
+  assert.equal((await c.state(d)).private.bans,undefined);
+  assert.equal((await c.action(d,{type:'unban',target:ban.id})).body.error,'HOST_ONLY');
+  const proposed=(await c.act(a,{type:'requestHostTransfer',target:d.playerId,phaseId})).state;
+  const invite=(await c.state(d)).private.hostTransfer;
+  assert.equal(proposed.hostId,a.playerId);
+  assert.equal(invite.from,a.playerId);
+  assert.equal((await c.action(a,{type:'respondHostTransfer',accept:true,id:invite.id,phaseId})).body.error,'ACCESS');
+  const transferred=(await c.act(d,{type:'respondHostTransfer',accept:true,id:invite.id,phaseId})).state;
+  assert.equal(transferred.hostId,d.playerId);
+  assert.deepEqual(transferred.players.map(p=>[p.id,p.seat]),removed.players.map(p=>[p.id,p.seat]));
+  assert.equal((await c.action(a,{type:'unban',target:ban.id})).body.error,'HOST_ONLY');
+  await c.act(d,{type:'unban',target:ban.id});
+  const returned=await c.ok(join(a.code,'Returned'));
+  assert.notEqual(returned.token,b.token);
+  assert.equal(returned.state.players.find(p=>p.id===returned.playerId).seat,b.state.players.find(p=>p.id===b.playerId).seat);
+});
+
+test('closing a room fences its credentials, deletes its voice rows and allows safe six-digit code reuse', async t=>{
+  const db=openLocalDatabase(':memory:');t.after(()=>db.close());
+  const env={DB:db};
+  const c=client((route,init)=>handleApi(new Request('https://avalon.test'+route,init),env));
+  const random=crypto.getRandomValues.bind(crypto);
+  // Reuse only the six-digit display code; credentials, player IDs and room generations remain distinct.
+  t.mock.method(crypto,'getRandomValues',buf=>{
+    if(buf instanceof Uint32Array && buf.length===1){buf[0]=987654;return buf;}
+    return random(buf);
+  });
+  const first=await c.create('Host before close'), guest=await c.join(first.code,'Friend');
+  const oldEpoch=first.state.voice.epoch;
+  const v=(seat,clientId,extra)=>c.request('/'+seat.code+'/voice',seat.token,{clientId,epoch:oldEpoch,...extra});
+  const device=crypto.randomUUID(), peer=crypto.randomUUID();
+  await c.ok(v(first,device,{join:true}));
+  await c.ok(v(guest,peer,{join:true}));
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM avalon_voice_members WHERE room=?').bind(first.code).first()).n,2);
+  assert.equal((await c.action(guest,{type:'closeRoom',phaseId:first.state.phaseId})).body.error,'HOST_ONLY');
+  await c.act(first,{type:'closeRoom',phaseId:first.state.phaseId});
+  assert.equal((await c.get(guest)).body.error,'ROOM_NOT_FOUND');
+  assert.equal((await v(first,device,{})).body.error,'ROOM_NOT_FOUND');
+  assert.equal((await c.request('/'+first.code+'/join',null,{name:'Late'})).body.error,'ROOM_NOT_FOUND');
+  await sweepLifecycle(db,env,{code:first.code});
+  for (const [table,col] of [['avalon_rooms','code'],['avalon_voice_members','room'],['avalon_voice_signals','room']]) {
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM '+table+' WHERE '+col+'=?').bind(first.code).first()).n,0);
+  }
+  const second=await c.create('Host after code reuse');
+  assert.equal(second.code,first.code);assert.notEqual(second.playerId,first.playerId);
+  assert.notEqual(second.state.phaseId,first.state.phaseId);
+  assert.equal((await c.get(first)).body.error,'ACCESS');
+  assert.equal((await c.action(guest,{type:'ready',ready:true})).body.error,'ACCESS');
+  assert.equal((await v(first,device,{join:true})).status,403);
+  assert.deepEqual((await c.state(second)).players.map(p=>p.id),[second.playerId]);
+});
+
+test('during a game the API requires a separate end-game action before closing and revokes a removed human with an AI seat',async t=>{
+  const {origin}=await serve(t);
+  const c=http(origin), a=await c.create('Host',{takeover:true});
+  const seats=[a];
+  for(let i=1;i<5;i++) seats.push(await c.join(a.code,'P'+i));
+  await startGame(c,seats);
+  const before=await c.state(a), b=seats[1];
+  assert.equal((await c.action(a,{type:'closeRoom',phaseId:before.phaseId})).body.error,'WRONG_PHASE');
+  const after=(await c.act(a,{type:'kick',target:b.playerId,phaseId:before.phaseId})).state;
+  assert.equal(after.phaseId,before.phaseId);
+  assert.equal(after.players.length,5);assert.equal(after.leaderId,before.leaderId);
+  assert.ok(after.players.find(p=>p.id===b.playerId).botControlled);
+  assert.equal((await c.get(b)).body.error,'REMOVED');
+  const oldVoice=await c.request('/'+b.code+'/voice',b.token,{clientId:crypto.randomUUID(),epoch:before.voice.epoch,join:true});
+  assert.equal(oldVoice.status,403);
+  const ended=(await c.act(a,{type:'endGame',phaseId:after.phaseId})).state;
+  assert.equal(ended.phase,'ended');assert.equal(ended.ending,'hostEnded');assert.equal(ended.winner,null);
+  await c.act(a,{type:'closeRoom',phaseId:ended.phaseId});
+  assert.equal((await c.get(seats[2])).body.error,'ROOM_NOT_FOUND');
 });

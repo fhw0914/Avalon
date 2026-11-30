@@ -173,3 +173,22 @@ body:has(.v4-workspace)>.site-footer{display:none}
 @media(max-width:760px){
   .rt-heading-mode{gap:2px 6px}.rt-mode-tag{padding:2px 5px;font-size:.68rem;gap:3px}.rt-mode-tag svg{width:11px;height:11px}
 }
+
+/* Host actions share the existing room dialog; notices take space only while active. */
+.v4-top:has([data-room-notices]:not(:empty)){flex-wrap:wrap}
+[data-room-notices]{flex:1 1 100%;min-width:0;grid-column:1/-1;display:grid;gap:4px}
+[data-room-notices]:empty{display:none}
+.rm-notice{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px;border:1px solid #756343;border-radius:4px;background:#2b291e;color:#f0d8a7;font-size:.9rem}
+.rm-notice>span,.rm-notice>div{display:flex;align-items:center;gap:7px}.rm-notice>span>svg{flex:none}
+.rm-notice .rt-btn{min-height:30px;padding:3px 8px;white-space:nowrap}
+.rm-notice[data-urgent=true]{border-color:#bc815c;color:#ffd5b4}
+.rt-dialog[data-modal=managePlayer],.rt-dialog[data-modal=kick],.rt-dialog[data-modal=confirmCloseRoom],.rt-dialog[data-modal=confirmEndGame]{max-width:min(28rem,calc(100vw - 24px))}
+.rm-seat-menu{display:grid;gap:7px}.rm-seat-menu .rt-btn{justify-content:flex-start;min-height:40px}
+.rm-settings h3{font-size:1.05rem}.rm-settings p{margin:8px 0}
+.rm-settings ul{list-style:none;padding:0}.rm-settings li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid #5f5540}
+.rm-settings li strong{overflow-wrap:anywhere;min-width:0}
+.rt-setting-tabs:has([data-settings-tab=management]){display:flex;flex-wrap:wrap}
+@media(max-width:760px){
+  [data-room-notices]{grid-row:3}
+  .rm-notice{flex-wrap:wrap;padding:5px 7px}
+}

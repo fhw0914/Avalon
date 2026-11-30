@@ -299,17 +299,20 @@ test('refresh preserves identity and vote; offline host keeps seat and game surv
   propose(r);
   act(r,r.hostId,'vote',{approve:true});
   const saved=JSON.parse(JSON.stringify(r));
-  act(saved,saved.hostId,'leave');
-  const viewer=nextSeat(saved,saved.hostId);
-  assert.equal(viewRoom(saved,viewer,now).players.find(p=>p.id===saved.hostId).online,false);
+  const originalHost=saved.hostId;
+  act(saved,originalHost,'leave');
+  const viewer=nextSeat(saved,originalHost);
+  assert.equal(saved.hostId,viewer);
+  assert.equal(viewRoom(saved,viewer,now).players.find(p=>p.id===originalHost).online,false);
   assert.equal(viewRoom(saved,viewer,now+40_000).players.find(p=>p.id===viewer).online,false);
-  for (const id of ids(saved).filter(id=>id!==saved.hostId)) act(saved,id,'vote',{approve:true});
+  for (const id of ids(saved).filter(id=>id!==originalHost)) act(saved,id,'vote',{approve:true});
   assert.equal(saved.phase,'voteReveal');
   advanceClock(saved,saved.revealState.endsAt);
   assert.equal(saved.phase,'mission');
-  touchPlayer(saved,saved.hostId,now+200_000);
-  assert.equal(viewRoom(saved,saved.hostId,now+200_000).private.role,r.roles[r.hostId]);
-  assert.equal(viewRoom(saved,viewer,now+200_000).players.find(p=>p.id===saved.hostId).online,true);
+  touchPlayer(saved,originalHost,now+200_000);
+  assert.equal(viewRoom(saved,originalHost,now+200_000).private.role,r.roles[originalHost]);
+  assert.equal(viewRoom(saved,viewer,now+200_000).players.find(p=>p.id===originalHost).online,true);
+  assert.equal(saved.hostId,viewer);
   rejected('ACCESS', () => touchPlayer(saved,'intruder'));
 });
 test('independent rooms, own-only member view, chat rate and input limits and stable public events', () => {
