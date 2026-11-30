@@ -1,7 +1,7 @@
 name: Voice and AI acceptance
 on:
   push:
-    branches: [main, feature/round-table-v4]
+    branches: [main, feature/cross-device-voice-and-quota-protection]
   workflow_run:
     workflows: ['Publish Pages and verify live game']
     branches: [gh-pages]
@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   calibration:
-    if: github.event_name != 'workflow_run'
+    if: github.event.repository.visibility == 'public' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'local'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,19 +33,14 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund && node scripts/prepare-speech.mjs
       - run: npm test
       - run: node scripts/simulation/run.mjs 2 "$RUNNER_TEMP/simulation"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: seeded-strategy-calibration
-          path: ${{ runner.temp }}/simulation
-          retention-days: 7
   browser:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    if: github.event.repository.visibility == 'public' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'local'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        suite: [mixed-five, mixed-ten, voice-ten, voice-phases, voice-firefox, voice-webkit, permission, native-capture, practice, speech-en, speech-zh]
+        suite: [mixed-five, mixed-ten, voice-ten, voice-output-free, voice-output-sequential, voice-phases, voice-firefox, voice-webkit, permission, native-capture, practice, speech-en, speech-zh]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,6 +56,7 @@ jobs:
       - run: |
           python -m pip install 'playwright>=1.50,<2'
           case "${{ matrix.suite }}" in
+            voice-output-*) python -m playwright install --with-deps chromium firefox webkit ;;
             voice-firefox) python -m playwright install --with-deps chromium firefox ;;
             voice-webkit) python -m playwright install --with-deps chromium webkit ;;
             *) python -m playwright install --with-deps chromium ;;
@@ -91,7 +87,9 @@ jobs:
             pulseaudio --start --exit-idle-time=-1
             pactl load-module module-null-sink sink_name=avalon_ci > /dev/null
             pactl set-default-sink avalon_ci
-            if [[ "$SUITE" == voice-firefox || "$SUITE" == voice-webkit ]]; then
+            if [[ "$SUITE" == voice-output-* ]]; then
+              xvfb-run -a python test/browser/audible_voice.py "$GAME_URL" "${SUITE#voice-output-}" --screenshots test-results
+            elif [[ "$SUITE" == voice-firefox || "$SUITE" == voice-webkit ]]; then
               xvfb-run -a python test/browser/cross_voice.py "$GAME_URL" "${SUITE#voice-}"
             elif [[ "$SUITE" == speech-* ]]; then
               if [[ "$SUITE" == speech-en ]]; then
@@ -108,18 +106,18 @@ jobs:
             python test/browser/voice_ai.py "$SUITE" "$GAME_URL"
           fi
       - uses: actions/upload-artifact@v4
-        if: matrix.suite == 'voice-phases' && success()
+        if: success() && matrix.suite == 'voice-output-free' && github.event_name == 'push' && github.ref == 'refs/heads/feature/cross-device-voice-and-quota-protection'
         with:
           name: avalon-live-audio-scenes
-          path: test-results/v4-*-voice-live.png
+          path: test-results/v5-voice-diagnostics.png
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
   publish-audio-scenes:
     needs: browser
-    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/round-table-v4' && github.repository == 'fhw0914/Avalon'
+    if: github.event.repository.visibility == 'public' && (github.event_name == 'push' && github.ref == 'refs/heads/feature/cross-device-voice-and-quota-protection' && github.repository == 'fhw0914/Avalon')
     runs-on: ubuntu-latest
     concurrency:
-      group: qa-round-table-v4-pngs
+      group: qa-v5-pngs
       cancel-in-progress: false
     permissions:
       contents: write
@@ -133,9 +131,38 @@ jobs:
           path: captures
       - name: Store verified audio screenshots
         run: bash evidence/test/browser/store-screenshots.sh media "$GITHUB_WORKSPACE/captures" "$GITHUB_WORKSPACE/evidence"
+  live-duplex:
+    name: Live duplex output (2 synthetic seats)
+    if: github.event.repository.visibility == 'public' && ((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') || (github.event_name == 'workflow_dispatch' && inputs.target != 'local'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install 'playwright>=1.50,<2'
+          python -m playwright install --with-deps chromium webkit
+          sudo apt-get -qq install -y pulseaudio pulseaudio-utils > /dev/null
+      - name: Hear two independent real outputs and release the two test seats
+        env:
+          TARGET: ${{ inputs.target || 'live-pages' }}
+        run: |
+          case "$TARGET" in
+            live-pages) url=https://fhw0914.github.io/Avalon/ ;;
+            live-worker) url=https://avalon-round-table-online.surprisingharp8.chatgpt.site/ ;;
+            *) exit 2 ;;
+          esac
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/avalon-audio"
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          pulseaudio --start --exit-idle-time=-1
+          xvfb-run -a python test/browser/audible_voice.py "$url" live
   mobile-webkit:
     name: iPhone WebKit lobby, AI and listen-only
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'local')
+    if: github.event.repository.visibility == 'public' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'local'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

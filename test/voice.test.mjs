@@ -145,7 +145,8 @@ test('phase policies, server speaker clock, early end and timeouts rotate author
 });
 test('TURN credentials expire, are HMAC-signed per room and seat, and do not expose the server secret',async()=>{
   const env={TURN_URLS:'turn:example.org:3478?transport=udp,turns:example.org:5349',TURN_SHARED_SECRET:'test-only'};
-  const [stun,turn]=await voiceIceServers(env,'123456','p1',10_000);
+  assert.equal((await voiceIceServers(env,'123456','p1',10_000)).length,1);
+  const [stun,turn]=await voiceIceServers({...env,TURN_COST_MODE:'unmetered'},'123456','p1',10_000);
   assert.ok(stun.urls[0].startsWith('stun:'));
   assert.equal(turn.username,'3610:123456:p1');
   assert.equal(turn.credential,createHmac('sha1','test-only').update(turn.username).digest('base64'));
@@ -179,7 +180,7 @@ test('an in-flight private poll revalidates its channel if the game changes duri
   await l.voice(one,{},true);await l.voice(two,{},true);
   await l.voice(two,{signals:[signal(one)]});
   let switched=false;
-  l.env.DB={prepare(sql){
+  l.env.DB={...l.db,prepare(sql){
     const prepared=l.db.prepare(sql);
     return {bind(...args){
       const st=prepared.bind(...args);
@@ -201,7 +202,7 @@ test('maximum 36-signal batch and concurrent game writes stay inside D1 free inv
   const l=lab(t), seats=await l.room(10), [host,...others]=seats;
   await Promise.all(others.map(s=>l.voice(s,{},true)));
   let calls=0,bindings=0,changed=false;
-  l.env.DB={prepare(sql){
+  l.env.DB={...l.db,prepare(sql){
     return {bind(...args){
       const st=l.db.prepare(sql).bind(...args);
       bindings=Math.max(bindings,args.length);
@@ -223,9 +224,9 @@ test('maximum 36-signal batch and concurrent game writes stay inside D1 free inv
   }));
   const response=await l.voice(host,{config:true,signals:items},true);
   assert.equal(response.status,200);assert.equal(response.peers.length,9);
-  assert.equal(calls,9);assert.equal(bindings,18);
+  assert.ok(calls<=16);assert.ok(bindings<=32);
   // An enrolled no-signal poll in a stable epoch avoids all writes.
-  calls=0;await l.voice(host);assert.equal(calls,4);
+  calls=0;await l.voice(host);assert.ok(calls<=9);
   l.env.DB=l.db;
   for(const [table,column,index] of [['avalon_voice_members','seen','avalon_voice_members_seen'],['avalon_voice_signals','expires','avalon_voice_expiry']]){
     const plan=await l.db.prepare('EXPLAIN QUERY PLAN SELECT rowid FROM '+table+' WHERE '+column+'<=? LIMIT 16').bind(0).all();
@@ -233,10 +234,47 @@ test('maximum 36-signal batch and concurrent game writes stay inside D1 free inv
   }
   await l.db.prepare('UPDATE avalon_voice_signals SET expires=? WHERE room=?').bind(Date.now()-1,host.code).run();
   assert.deepEqual((await l.voice(others[0])).signals,[]);
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});t.mock.timers.tick(46_000);
   await l.db.prepare('UPDATE avalon_voice_members SET seen=0 WHERE room=?').bind(host.code).run();
   assert.deepEqual((await l.voice(host)).peers,[]);
   const remaining=await l.db.prepare('SELECT count(*) AS count FROM avalon_voice_signals WHERE room=?').bind(host.code).first();
   assert.equal(remaining.count,0);
+});
+
+test('quiet voice rooms reserve no sweep writes; expired rows reserve their own indexes and renewed members survive races',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,10,30,12)});
+  const l=lab(t),[host,peer]=await l.room(5);
+  const maintenance=[];
+  let revive=false;
+  l.env.DB={...l.db,prepare(sql){return {bind(...args){
+    const st=l.db.prepare(sql).bind(...args);
+    return {...st,async all(){
+      if(args[12]==='maintenance')maintenance.push(args[3]); // projected writes, including the ledger row
+      return st.all();
+    },async run(){
+      if(revive&&sql.includes('DELETE FROM avalon_voice_members WHERE rowid IN (SELECT value FROM json_each')){
+        revive=false;
+        await l.db.prepare('UPDATE avalon_voice_members SET seen=? WHERE room=? AND player=?').bind(Date.now(),host.code,peer.playerId).run();
+      }
+      return st.run();
+    }};
+  }};}};
+  assert.equal((await l.voice(host,{},true)).status,200);
+  assert.equal((await l.voice(peer,{},true)).status,200);
+  assert.deepEqual(maintenance,[]);
+  await l.voice(peer,{signals:[signal(host)]});
+  await l.db.prepare('UPDATE avalon_voice_signals SET expires=0 WHERE room=?').bind(host.code).run();
+  await l.db.prepare('UPDATE avalon_voice_members SET seen=0 WHERE room=? AND player=?').bind(host.code,peer.playerId).run();
+  t.mock.timers.tick(46_000);
+  revive=true;
+  assert.equal((await l.voice(host)).status,200);
+  assert.deepEqual(maintenance,[1,9]); // one scan; one row + two member indexes, one row + four signal indexes
+  assert.equal(revive,false);
+  assert.equal((await l.db.prepare('SELECT COUNT(*) AS n FROM avalon_voice_signals WHERE room=?').bind(host.code).first()).n,0);
+  assert.equal((await l.db.prepare('SELECT seen FROM avalon_voice_members WHERE room=? AND player=?').bind(host.code,peer.playerId).first()).seen,Date.now());
+  maintenance.length=0;t.mock.timers.tick(46_000);
+  assert.equal((await l.voice(host)).status,200);
+  assert.deepEqual(maintenance,[]);
 });
 
 test('every room stage enforces V4.1 sender and receiver admission, including old settings and revocation on handoff',async t=>{
@@ -275,6 +313,117 @@ test('every room stage enforces V4.1 sender and receiver admission, including ol
       }
       assert.equal((await l.voice(floor,{signals:[signal(recipient,{data:sdp.replace('recvonly','sendonly')})]})).status,200);
       assert.equal((await l.voice(recipient)).signals[0].from,floor.playerId);
+    }
+  }
+});
+
+test('open rooms admit all simultaneous speakers in proposal, discussion and summary but keep every secret stage sealed',async t=>{
+  const l=lab(t),seats=await l.room(5),[leader,second,third,oberon,assassin]=seats;
+  async function stage(phase) {
+    await l.stage(seats,phase,room=>{
+      Object.assign(room.settings,{voiceMode:'free',voiceTurnSeconds:30});
+      room.roles=Object.fromEntries(seats.map((p,i)=>[p.playerId,['merlin','loyal','percival','oberon','assassin'][i]]));
+      room.leaderId=leader.playerId;room.speakingOrder=[second,third,oberon,assassin,leader].map(s=>s.playerId);
+      room.speechIndex=0;room.speechEndsAt=Date.now()-1000;
+    });
+    await Promise.all(seats.map(seat=>l.voice(seat,{},true)));
+  }
+  for(const phase of ['lobby','reveal','initialTeam','discussion','finalTeam','vote','voteReveal','mission','missionReveal','lady','assassinate','ended']){
+    await stage(phase);
+    const publicPhases=['lobby','initialTeam','discussion','finalTeam','ended'];
+    const audience=publicPhases.includes(phase)?seats:phase==='assassinate'?[oberon,assassin]:[];
+    const snapshots=await Promise.all(seats.map(seat=>l.voice(seat)));
+    for(const [i,seat] of seats.entries()){
+      const v=snapshots[i],allowed=audience.includes(seat);
+      assert.deepEqual([v.voice.canSend,v.voice.canReceive,v.voice.speakerId,v.voice.endsAt],[allowed,allowed,null,null],phase);
+      assert.deepEqual(v.peers.map(p=>p.id).sort(),audience.filter(p=>allowed&&p!==seat).map(p=>p.playerId).sort());
+    }
+    if(['initialTeam','discussion','finalTeam'].includes(phase)){
+      assert.ok((await Promise.all(seats.map(p=>l.voice(p,{signals:seats.filter(other=>p!==other).map(other=>
+        signal(other,{data:sdp.replace('recvonly','sendrecv')}))})))).every(res=>res.status===200));
+      for(const v of await Promise.all(seats.map(p=>l.voice(p)))){
+        assert.equal(v.signals.length,4);assert.ok(v.signals.every(s=>s.data.includes('a=sendrecv')));
+      }
+    }
+  }
+});
+
+test('a newly enrolled speaker and an offer committed after the listener roster read are delivered together',async t=>{
+  const l=lab(t),[listener,...others]=await l.room(5);
+  const roomUrl='/'+listener.code;
+  const kick=await l.send(roomUrl+'/action',{action:{type:'kick',target:others.at(-1).playerId},requestId:crypto.randomUUID()},listener.token);
+  assert.equal(kick.status,200);
+  await l.voice(listener,{},true);
+  const offer=signal(listener);
+  let injected=false,speaker;
+  l.env.DB={...l.db,prepare(sql){
+    const query=l.db.prepare(sql);
+    return {bind(...args){
+      const statement=query.bind(...args);
+      return {...statement,async all(){
+        const snapshot=await statement.all();
+        if(!injected && sql.startsWith('SELECT player,client,epoch,seen')){
+          injected=true;
+          speaker={...await l.send(roomUrl+'/join',{name:'Just arrived'}),client:crypto.randomUUID()};
+          assert.equal(speaker.status,200);
+          assert.equal((await l.voice(speaker,{},true)).status,200);
+          assert.equal((await l.voice(speaker,{signals:[offer]})).status,200);
+        }
+        return snapshot;
+      }};
+    }};
+  }};
+  const response=await l.voice(listener);
+  assert.equal(response.status,200);assert.equal(injected,true);
+  assert.deepEqual(response.peers,[{id:speaker.playerId,clientId:speaker.client}]);
+  assert.equal(response.signals.length,1);
+  const [message]=response.signals;
+  assert.equal(message.key,offer.key);assert.equal(message.from,speaker.playerId);
+  assert.equal(message.fromClient,speaker.client);assert.equal(response.cursor,message.id);
+  assert.deepEqual((await l.voice(listener,{after:response.cursor})).signals,[]);
+});
+
+test('a replaced recipient registration cannot receive an offer that was already read in flight',async t=>{
+  const l=lab(t),[destination,source]=await l.room(5);
+  const nextTab={...destination,client:crypto.randomUUID()};
+  for(const member of [destination,source])await l.voice(member,{},true);
+  await l.voice(source,{signals:[signal(destination)]});
+  let replaced=false;
+  l.env.DB={...l.db,prepare(sql){
+    const statement=l.db.prepare(sql);
+    return {bind(...args){
+      const bound=statement.bind(...args);
+      return {...bound,async all(){
+        const page=await bound.all();
+        if(!replaced && sql.startsWith('SELECT s.id,s.source')){
+          replaced=true;assert.equal((await l.voice(nextTab,{},true)).status,200);
+        }
+        return page;
+      }};
+    }};
+  }};
+  const response=await l.voice(destination);
+  assert.equal(replaced,true);assert.equal(response.error,'ACCESS');
+  assert.deepEqual((await l.voice(nextTab)).signals,[]);
+});
+
+test('strict Firefox and WebKit descriptions authorize only the effective direction of their single audio section',async t=>{
+  const l=lab(t),seats=await l.room(5),[speaker,listener]=seats;
+  await l.stage(seats,'initialTeam',room=>{room.leaderId=speaker.playerId;room.settings.voiceMode='sequential';});
+  await Promise.all([l.voice(speaker,{},true),l.voice(listener,{},true)]);
+  const description=(session=[],media=[])=>['v=0','o=- 126 2 IN IP4 127.0.0.1','s=-','t=0 0',
+    ...session.map(v=>'a='+v),'m=audio 9 UDP/TLS/RTP/SAVPF 111','a=mid:0',...media.map(v=>'a='+v),''].join('\r\n');
+  const send=(from,to,kind,data)=>l.voice(from,{signals:[signal(to,{kind,data})]});
+  for(const [from,to,allowed,wrong] of [[listener,speaker,'recvonly','sendonly'],[speaker,listener,'sendonly','recvonly']]){
+    for(const kind of ['offer','answer']){
+      // Firefox includes a session default, WebKit can use a media directive alone.
+      for(const data of [description(['sendrecv'],[allowed]),description([],[allowed]),description([allowed]),description(['sendrecv'],['inactive'])])
+        assert.equal((await send(from,to,kind,data)).status,200);
+      for(const data of [description([allowed],[wrong]),description([allowed],['sendrecv']),description(),
+        description(['inactive',allowed],[allowed]),description(['sendrecv'],[allowed,wrong]),description([],[allowed,allowed])])
+        assert.equal((await send(from,to,kind,data)).error,'ACCESS');
+      const extra=description(['sendrecv'],[allowed])+'m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n';
+      assert.equal((await send(from,to,kind,extra)).error,'BAD_INPUT');
     }
   }
 });

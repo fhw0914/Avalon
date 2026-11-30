@@ -1,7 +1,38 @@
 import {btn, count, esc, icon, option, person, playerName, tag} from './room-format.js';
 import {lobbySeat, lobbySeatTools} from './seating.js';
 
-const canEditTeam = phase => ['initialTeam', 'finalTeam', 'propose'].includes(phase);
+const teamStages = new Set(['propose','initialTeam','discussion','freeDiscussion','finalTeam','vote','voteReveal','mission','missionReveal']);
+
+function openDraft(v) {
+  return v.phase==='discussion' && v.settings.voiceMode==='free';
+}
+
+export function leaderCanDraft(v) {
+  return v.leaderId===v.me && (['propose','initialTeam','finalTeam'].includes(v.phase)||openDraft(v));
+}
+
+function teamState(v) {
+  if(!teamStages.has(v.phase))return null;
+  if(v.phase==='propose'||v.phase==='initialTeam')return 'draft';
+  if(v.phase==='finalTeam')return 'revising';
+  if(v.phase==='discussion'||v.phase==='freeDiscussion'){
+    const initial=v.initialTeam||[];
+    const changed=openDraft(v)&&(initial.length!==v.team.length||v.team.some(id=>!initial.includes(id)));
+    return changed?'revising':'initial';
+  }
+  return 'final';
+}
+
+function teamCenter(s,stage) {
+  if(!stage)return '';
+  const {v,t}=s,players=v.players.filter(p=>v.team.includes(p.id)).sort((a,b)=>a.seat-b.seat);
+  const title=t({draft:'teamDraft',initial:'teamInitial',revising:'teamRevising',final:'teamFinal'}[stage]);
+  const chips=players.map(p=>'<b data-team-seat="'+p.seat+'" title="'+esc(playerName(s,p.id))+'">'+p.seat+'</b>').join('');
+  const limit=v.questSizes[v.quest-1];
+  return '<div class="rt-team-center" data-current-team data-team-state="'+stage+'" role="group" aria-label="'+esc(title)+'">'
+    +'<strong>'+esc(title)+'</strong><div class="rt-team-digits">'+(chips||'<span class="rt-team-empty">—</span>')+'</div>'
+    +'<small data-center-team-count aria-label="'+esc(t('selected',{n:players.length,total:limit}))+'">'+players.length+' / '+limit+'</small></div>';
+}
 const listPeople = (s, ids) => '<div class="rt-chips">' + ids.map(id => person(s,id)).join('') + '</div>';
 
 export function questAttempt(s, quest=s.v.quest, attempt=s.v.attempt||1) {
@@ -70,15 +101,15 @@ function privateMark(s,p) {
   const symbol=type==='merlinCandidates'?'?':icon(style.icon,12);
   return '<button type="button" class="rt-seat-intel '+style.style+'" data-private-seat="'+esc(p.id)+'" data-private-seat-mark="'+esc(type)+'" aria-label="'+esc(label)+'" title="'+esc(label)+'">'+symbol+'</button>';
 }
-function seatState(v,p) {
+function seatState(v,p,teamStage=teamState(v)) {
   const classes=[];
   if(p.id===v.me)classes.push('own');
   if(p.id===v.leaderId)classes.push('leader');
-  if(p.id===v.discussion?.speakerId)classes.push('turn-current');
+  if(v.settings.voiceMode!=='free'&&p.id===v.discussion?.speakerId)classes.push('turn-current');
   if(!p.online)classes.push('away');
-  if(v.team.includes(p.id)) {
+  if(teamStage&&v.team.includes(p.id)) {
     classes.push('in-team');
-    classes.push(['propose','initialTeam','discussion','freeDiscussion'].includes(v.phase)?'initial-member':'final-member');
+    classes.push(teamStage==='revising'||teamStage==='final'?'final-member':'initial-member');
   }
   return classes;
 }
@@ -114,13 +145,13 @@ function personalBadge(s,p) {
 }
 function speakerBadge(s,p,geometry) {
   const {v}=s;
-  if(p.id!==v.discussion?.speakerId||v.phase!=='discussion'||!v.discussion.endsAt)return '';
+  if(v.settings.voiceMode==='free'||p.id!==v.discussion?.speakerId||v.phase!=='discussion'||!v.discussion.endsAt)return '';
   return '<span class="v4-seat-time" data-speaker-time="'+esc(p.id)+'" data-room-countdown="'+v.discussion.endsAt+'"'+geometry+'></span>';
 }
-function seat(s,p,n,isEditable) {
+function seat(s,p,n,isEditable,teamStage) {
   const {v,t}=s,angle=(n-1)*2*Math.PI/v.settings.capacity-Math.PI/2;
   const geometry=' style="--cos:'+Math.cos(angle).toFixed(6)+';--sin:'+Math.sin(angle).toFixed(6)+'"';
-  const states=p?seatState(v,p):[], classes=states.join(' ');
+  const states=p?seatState(v,p,teamStage):[], classes=states.join(' ');
   const name=p?playerName(s,p.id):t('seatOpen',{n});
   const label=p?[name,...publicStatus(s,p,states)].join(' · '):name;
   if(v.phase==='lobby')return lobbySeat(s,p,n,geometry,classes,label);
@@ -130,7 +161,7 @@ function seat(s,p,n,isEditable) {
   const plaque='<'+plaqueTag+(draft?' type="button" data-plaque-player="'+esc(p.id)+'" aria-label="'+esc(label)+'"'+pressed:' aria-hidden="true"')
     +' class="rt-seat-plaque rt-seat-number '+classes+'" data-plaque-seat="'+n+'"'+geometry+'>'
     +'<span>'+n+'</span>'+(states.includes('leader')?'<i class="rt-plaque-crown">'+icon('crown',14)+'</i>':'')
-    +(states.includes('final-member')?'<i class="rt-plaque-shield">'+icon('shield',11)+'</i>':'')+'</'+plaqueTag+'>';
+    +(states.includes('in-team')?'<i class="rt-plaque-shield" data-team-shield aria-hidden="true">'+icon('shield',12)+'</i>':'')+'</'+plaqueTag+'>';
   if(!p)return plaque+'<div class="rt-seat empty" data-seat-number="'+n+'"'+geometry+'><span class="rt-empty-name">'+esc(t('empty'))+'</span></div>';
   const action=draft?'data-draft-seat':'data-public-seat';
   const nick='<button type="button" class="rt-name-target" '+action+'="'+esc(p.id)+'"'+pressed+' aria-label="'+esc(label)+'" title="'+esc(label)+'"><strong class="rt-seat-name">'+esc(p.name)+'</strong>'
@@ -140,19 +171,20 @@ function seat(s,p,n,isEditable) {
 }
 export function numberedTable(s) {
   const {v,t}=s, n=v.settings.capacity, lobby=v.phase==='lobby';
-  const editable=canEditTeam(v.phase)&&v.leaderId===v.me;
+  const stage=teamState(v),editable=leaderCanDraft(v);
   const captain=v.players.find(p=>p.id===v.leaderId);
-  const caption=lobby?t('memberCount',{n:v.players.length,total:n}):canEditTeam(v.phase)?
-    t(v.phase==='finalTeam'?'finalBoardHint':'draftBoardHint',{q:v.quest,seat:captain?.seat||'—',total:v.questSizes[v.quest-1]}):
+  const drafting=['draft','revising'].includes(stage)||openDraft(v);
+  const caption=lobby?t('memberCount',{n:v.players.length,total:n}):drafting?
+    t(v.phase==='finalTeam'||openDraft(v)?'finalBoardHint':'draftBoardHint',{q:v.quest,seat:captain?.seat||'—',total:v.questSizes[v.quest-1]}):
     t('nowLeader',{name:playerName(s,v.leaderId)});
-  const seats=Array.from({length:n},(_,i)=>seat(s,v.players.find(p=>p.seat===i+1),i+1,editable)).join('');
+  const seats=Array.from({length:n},(_,i)=>seat(s,v.players.find(p=>p.seat===i+1),i+1,editable,stage)).join('');
   const veto=lobby?'':'<div class="rt-track-veto"><span>'+esc(t('rejection'))+'</span><div>'
     +Array.from({length:5},(_,i)=>'<i class="'+(i<v.rejections?'filled':'')+'"></i>').join('')+'</div><b>'+v.rejections+'/5</b></div>';
   const actions=lobby?lobbySeatTools(s):'';
   const last=v.history.length?'<button type="button" class="rt-text-btn" data-open-vote="'+(v.history.length-1)+'">'+icon('chatHistory',15)+esc(t('lastBallot'))+'</button>':'';
   return '<section class="rt-table-panel rt-panel"><div class="rt-table-heading"><div class="rt-panel-title">'+icon('swords',21)+'<h2>'+esc(t('roundTable'))+'</h2></div><span class="rt-table-caption">'+esc(caption)+'</span></div>'
     +'<div class="rt-table rt-round-board" data-seats="'+n+'"><div class="rt-table-disc" aria-hidden="true"><div class="rt-table-filigree"></div><div class="rt-round-seal">'+icon(lobby?'swords':v.phase==='ended'?'cup':'shield',40)+'</div></div>'
-    +seats+'</div>'+veto+'<div class="rt-board-foot">'+(v.ladyId?'<span class="rt-lady-label">'+icon('water',14)+esc(t('ladyHolder'))+' · '+esc(playerName(s,v.ladyId))+'</span>':'')+last+'</div>'+actions+'</section>';
+    +teamCenter(s,stage)+seats+'</div>'+veto+'<div class="rt-board-foot">'+(v.ladyId?'<span class="rt-lady-label">'+icon('water',14)+esc(t('ladyHolder'))+' · '+esc(playerName(s,v.ladyId))+'</span>':'')+last+'</div>'+actions+'</section>';
 }
 
 function teamBox(s,label,ids) {
@@ -165,10 +197,11 @@ export function teamPhase(s) {
   const picker=leader&&!final&&v.settings.targeting?'<label class="v4-select">'+esc(t('chooseQuest'))+'<select data-room-input="quest">'
     +v.eligibleQuests.map(q=>option(q,t('availableQuests',{n:q,count:v.questSizes[q-1]}),q===v.quest)).join('')+'</select></label>':'';
   return picker+'<span class="v4-count" data-team-count aria-label="'+esc(t('selected',{n:v.team.length,total:limit}))+'">'+icon('users',17)+v.team.length+' / '+limit+'</span>'
-    +(leader?btn(action,t(final?'lockFinal':v.phase==='propose'?'proposeButton':'submitInitial'),'flag','primary',v.team.length!==limit||!!v.playback):'');
+    +(leader?btn(action,t(final?'lockFinal':v.phase==='propose'?'proposeButton':'submitInitial'),'flag','primary',v.team.length!==limit||(v.settings.voiceMode!=='free'&&!!v.playback)):'');
 }
 export function discussionPanel(s) {
   const {v,t}=s;
+  if(openDraft(v))return v.leaderId===v.me?btn('finalTeam',t('finishOpenTeam'),'flag','primary',v.team.length!==v.questSizes[v.quest-1]):'';
   if(v.discussion?.canSkip)return btn('skipAbsentSpeaker',t('skipStalled'),'clock');
   if(v.discussion?.speakerId)return v.discussion.speakerId===v.me?btn('endVoiceTurn',t('endSpeech'),'check','primary'):'';
   // Older persisted free-discussion games retain a leader-controlled handoff.

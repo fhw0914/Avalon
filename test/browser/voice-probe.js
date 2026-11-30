@@ -23,6 +23,7 @@
   function gainFor(id) {
     const el=document.querySelector('audio[data-voice-audio="'+id+'"]');
     if(!el?.srcObject)return null;
+    if(!el.muted && !el.paused)return el.volume;
     for(const source of sources.get(el.srcObject)||[])for(const meter of edges.get(source)||[]){
       for(const gain of edges.get(meter)||[]){
         if(gain instanceof GainNode && edges.get(gain)?.some(target=>target instanceof AudioDestinationNode))return gain.gain.value;
@@ -40,7 +41,7 @@
     const ctx=audio();await ctx.resume();
     const oscillator=ctx.createOscillator(),level=ctx.createGain(),out=ctx.createMediaStreamDestination();
     out.channelCount=1;out.channelCountMode='explicit';
-    oscillator.frequency.value=frequency;level.gain.value=.35;oscillator.connect(level).connect(out);
+    oscillator.frequency.value=frequency;level.gain.value=mode==='output-synthetic'?.13:.35;oscillator.connect(level).connect(out);
     oscillator.start();
     const track=out.stream.getAudioTracks()[0],stop=track.stop.bind(track);
     track.stop=()=>{stop();try{oscillator.stop();}catch{}oscillator.disconnect();level.disconnect();};
@@ -49,7 +50,7 @@
     return out.stream;
   }
   navigator.mediaDevices.getUserMedia=async constraints=>{
-    if(mode==='cross-engine')return generatedMono();
+    if(mode==='cross-engine'||mode==='output-synthetic')return generatedMono();
     try{
       const stream=await gum(constraints);
       const track=stream.getAudioTracks()[0], cfg=track?.getSettings();
@@ -118,5 +119,71 @@
       panelText: panel?.innerText?.slice(0,220), capture:trace.slice(-5)};
 
   };
-  window.__qaAudio={probe,stats:headerStats,gainFor};
+  const signalErrors=[];
+  const originalFetch=window.fetch;
+  window.fetch=async function(...args){
+    const response=await originalFetch.apply(this,args);
+    if(!response.ok){
+      const path=new URL(response.url).pathname.split('/').pop();
+      if(['state','voice','action'].includes(path)){
+        const err=await response.clone().json().catch(()=>({}));
+        signalErrors.push([path,response.status,err?.error||'other']);
+      }
+    }
+    return response;
+  };
+  if(typeof WebSocket==='function'){
+    const Raw=WebSocket;
+    window.WebSocket=class extends Raw {
+      constructor(...args){super(...args);this.addEventListener('message',e=>{
+        try { const x=JSON.parse(e.data);if(x?.error)signalErrors.push(['socket',x.error]); }catch{}
+      });}
+    };
+  }
+  async function lifecycle() {
+    const st=await headerStats(),panel=document.querySelector('.voice-panel');
+    return {roomPhase:document.querySelector('.rt-shell')?.dataset.roomPhase,
+      panel:panel?{...panel.dataset}:null,permission:st.permission,mic:st.mic,capture:st.capture,
+      activePeers:[...peers].filter(pc=>pc.signalingState!=='closed').map(pc=>{
+        const dirs=desc=>desc?.sdp.match(/^a=(?:recvonly|sendonly|sendrecv|inactive)$/gm);
+        return {signaling:pc.signalingState,ice:pc.iceConnectionState,connection:pc.connectionState,
+          local:dirs(pc.localDescription),remote:dirs(pc.remoteDescription),
+          transceivers:pc.getTransceivers().map(t=>[t.direction,t.currentDirection,t.sender.track?.readyState])};
+      }),recentErrors:signalErrors.slice(-10)};
+  }
+  async function mediaPaths() {
+    // Inspect native reports after a rendered-output failure, without storing
+    // addresses, SDP, room credentials or any audio content.
+    const items={};
+    for(const el of document.querySelectorAll('audio[data-voice-audio]')) {
+      const id=el.srcObject?.getAudioTracks()[0]?.id;
+      const pc=[...peers].find(p=>p.signalingState!=='closed'&&p.getReceivers().some(r=>r.track?.id===id));
+      if(!pc){items[el.dataset.voiceAudio]={state:'no matching connection'};continue;}
+      const stats=await pc.getStats();const rows=[...stats.values()];
+      const find=t=>rows.find(r=>r.type===t);
+      const pair=stats.get(find('transport')?.selectedCandidatePairId)||
+        rows.find(r=>r.type==='candidate-pair' && r.state==='succeeded' && (r.nominated||r.selected));
+      const into=find('inbound-rtp'),out=find('outbound-rtp');
+      const candidates=side=>[...new Set(rows.filter(r=>r.type===side+'-candidate').map(r=>r.candidateType))];
+      items[el.dataset.voiceAudio]={ice:pc.iceConnectionState,signaling:pc.signalingState,
+        connection:pc.connectionState,dirs:pc.getTransceivers().map(t=>t.currentDirection),
+        sent:out?.packetsSent??0,received:into?.packetsReceived??0,samples:into?.totalSamplesReceived??null,
+        codec:stats.get(into?.codecId)?.mimeType??null,
+        selected:pair?[stats.get(pair.localCandidateId)?.candidateType,stats.get(pair.remoteCandidateId)?.candidateType]:[],
+        localTypes:candidates('local'),remoteTypes:candidates('remote'),route:el.dataset.outputRoute,
+        muted:el.muted,paused:el.paused,ready:el.readyState};
+    }
+    return items;
+  }
+  async function suspendReceiverContexts() {
+    const contexts=new Set();
+    for(const el of document.querySelectorAll('audio[data-voice-audio]')) {
+      for(const source of sources.get(el.srcObject)||[]) {
+        if(source.context.state==='running')contexts.add(source.context);
+      }
+    }
+    await Promise.all([...contexts].map(ctx=>ctx.suspend()));
+    return [...contexts].map(ctx=>ctx.state);
+  }
+  window.__qaAudio={probe,stats:headerStats,gainFor,suspendReceiverContexts,mediaPaths,lifecycle};
 })();

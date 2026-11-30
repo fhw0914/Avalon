@@ -1,5 +1,7 @@
 # 圆桌语音与人机 / Voice and bots
 
+[V5 当前托管、保护阈值、两种发言模式与真机验证范围 / Current V5 hosting, resource limits, discussion modes and physical-device test scope](V5.md)
+
 ## 怎么开桌 / At the table
 
 | 人数 / Seats | 房主操作 / Setup |
@@ -62,7 +64,7 @@ WebSocket is the primary online transport for state reads and addressed signalin
 
 每次阶段或发言人变化都会更新语音授权标识。服务端复核房间、座位、频道、发送与接收权限，按收件人筛选连接对象及 SDP/ICE。顺序发言时仅开放发言者到听众的音频方向。正常客户端会拆除旧连接，在接收端静音且移除旧音轨。好人看不到刺杀频道的名单、活动或 AI 发言，授权坏人仍可讨论。跨房间成员不能获得这些信令。
 
-The service checks the room revision and current epoch before returning peer identities or signals. During formal discussion it enforces one-way SDP, and the official client independently checks each remote sender before playing a track. On a phase change the official client closes obsolete connections. Two modified clients that collude can keep an earlier direct connection or communicate outside the app. An authorized listener can also repeat or record what they heard on another device.
+The service checks the room revision and current epoch before returning peer identities or signals. During turn-based formal discussion it enforces one-way SDP, and the official client independently checks each remote sender before playing a track. On a phase change the official client closes obsolete connections. Two modified clients that collude can keep an earlier direct connection or communicate outside the app. An authorized listener can also repeat or record what they heard on another device.
 
 | 路径 / Path | 运维边界 / Operating characteristics |
 | --- | --- |
@@ -79,7 +81,7 @@ After negotiation, clients renew their voice admission about every eight seconds
 ### 配置自己的中继 / Optional self-hosted TURN
 
 1. Use an existing coturn service with time-limited REST authentication, a configured realm, reachable ports, and a valid TLS certificate for `turns:`. Align the server clock with the game backend. Costs depend on the relay host and traffic.
-2. Set `TURN_URLS` on the game Worker to the public relay URLs (comma separated). Put the relay's matching signing key in the **server secret** `TURN_SHARED_SECRET`. To override discovery set `STUN_URLS`. Never put the signing key in Pages, the public config or the repository. The backend returns short-lived client credentials to admitted players.
+2. Only for an existing relay whose costs the operator has verified are unmetered, set `TURN_COST_MODE=unmetered`. Set `TURN_URLS` on the game Worker to the public relay URLs (comma separated). Put the relay's matching signing key in the **server secret** `TURN_SHARED_SECRET`. To override discovery set `STUN_URLS`. Never put the signing key in Pages, the public config or the repository. The backend returns short-lived client credentials to admitted players.
 3. Apply all numbered D1 migrations to the existing database, deploy the compatible Worker with its existing `DB` binding, then deploy Pages. The Node development server applies pending SQLite migrations on startup. Start new rooms on both web origins and confirm that a mobile client can exchange audio while using a different network.
 
 [模拟数据 / Simulation](simulation/by-difficulty.csv) · [测试记录 / Test coverage](test-results.md)

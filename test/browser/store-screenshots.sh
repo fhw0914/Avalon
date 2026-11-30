@@ -2,13 +2,13 @@
 # Called only by the trusted feature-push jobs with private synthetic test accounts.
 set -euo pipefail
 case "$1" in
-  board) scenes='hall-desktop free-seat seat-request seat-assigned screen-1366x768 screen-1440x900 screen-1920x1080 screen-mobile own-role speaking-order final-team private-card private-board voice-bar voice-settings ten-mobile' ;;
-  media) scenes='lobby-voice-live speaker-voice-live' ;;
+  board) scenes='mode-sequential mode-free sequential-initial-team free-initial-team sequential-mobile-team free-mobile-team sequential-final-ballot free-final-ballot quota-admin quota-stopped quota-public quota-new-rooms quota-numeric-stop' ;;
+  media) scenes='voice-diagnostics' ;;
   *) exit 2 ;;
 esac
 captures=$2
 repo=$3
-branch=qa/round-table-v4-evidence
+branch=qa/v5-evidence
 cd "$repo"
 git config user.name github-actions[bot]
 git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -22,12 +22,12 @@ else
 fi
 mkdir -p screenshots
 for scene in $scenes; do
-  file="v4-$scene.png"
+  file="v5-$scene.png"
   test "$(file --brief --mime-type "$captures/$file")" = 'image/png'
   install -m 644 "$captures/$file" "screenshots/$file"
   git add -- "screenshots/$file"
 done
 if ! git diff --cached --quiet; then
-  git commit -m "Capture V4 $1 synthetic scenes at ${GITHUB_SHA:0:12}"
+  git commit -m "Capture V5 $1 synthetic scenes at ${GITHUB_SHA:0:12}"
   git push origin "HEAD:refs/heads/$branch"
 fi

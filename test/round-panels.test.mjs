@@ -137,10 +137,6 @@ test('reveal shows all named team ballots together and only anonymous quest tota
   const ids=r.players.map(p=>p.id),l=r.leaderId,team=ids.slice(0,2);
   for(const id of ids)act(r,id,'confirm');
   act(r,l,'initialTeam',{quest:1,team});
-  while(r.phase==='discussion'){
-    const v=viewRoom(r,l,time);
-    act(r,v.discussion.speakerId,'endVoiceTurn',{epoch:v.voice.epoch});
-  }
   act(r,l,'finalTeam',{quest:1,team});
   for(const id of ids.slice(0,-1))act(r,id,'vote',{approve:true});
   assert.equal(state(r,l).v.reveal,null);
@@ -150,11 +146,63 @@ test('reveal shows all named team ballots together and only anonymous quest tota
   assert.ok(ballot.includes('4</b>'));assert.ok(ballot.includes('Team approved'));
   assert.equal(resultRecord(s,'vote',0).yes,4);
   advanceClock(r,time+8000);assert.equal(r.phase,'mission');
+  for(const id of ids){
+    const table=numberedTable(state(r,id));
+    assert.deepEqual(attr(table,'data-team-state'),['final']);
+    assert.deepEqual(attr(table,'data-team-seat'),['1','2']);
+  }
   for(const id of team)act(r,id,'mission',{success:true});
   const next=state(r,l),result=roundResult(next,next.v.reveal,true);
+  assert.deepEqual(attr(numberedTable(next),'data-team-seat'),['1','2']);
   assert.ok(result.includes('Quest succeeded'));assert.ok(result.includes(next.t('anonymousOnly')));
   assert.equal(attr(result,'data-vote-seat').length,0);
   assert.ok(!result.includes('individualCards'));assert.equal(resultRecord(next,'mission',0).successCount,2);
+});
+
+test('every viewer sees the same live initial and final lineup, shield markers and count through voting and rejection',()=>{
+  for(const mode of ['sequential','free']){
+    const r=create(8,{voiceMode:mode,targeting:true,revealSeconds:2,voiceTurnSeconds:60});
+    start(r);
+    const leader=r.leaderId,ids=r.players.map(p=>p.id);
+    for(const id of ids)act(r,id,'confirm');
+    const action=(type,team)=>act(r,leader,type,{quest:2,team:team.map(n=>'p'+n)});
+    function verify(stage,seats){
+      for(const [index,id] of ids.entries()){
+        const s=state(r,id,index%2?'en':'zh'),html=numberedTable(s);
+        assert.deepEqual(attr(html,'data-team-state'),[stage]);
+        assert.deepEqual(attr(html,'data-team-seat'),seats.map(String));
+        assert.equal((html.match(/ data-team-shield\b/g)||[]).length,seats.length);
+        assert.equal((html.match(/\bin-team\b/g)||[]).length,2*seats.length);
+        assert.ok(html.includes('>'+seats.length+' / '+s.v.questSizes[s.v.quest-1]+'</small>'));
+        if(mode==='free'){
+          assert.deepEqual(attr(html,'data-current-speaker'),[]);assert.deepEqual(attr(html,'data-speaker-time'),[]);
+          if(r.phase==='discussion'){
+            assert.equal(attr(html,'data-draft-seat').length,id===leader?8:0);
+            const controls=discussionPanel(s);
+            assert.equal(controls.includes('data-room-action="finalTeam"'),id===leader);
+            assert.ok(!controls.includes('endVoiceTurn'));
+            if(id===leader)assert.equal(controls.includes(' disabled'),seats.length!==4);
+          }
+        }
+      }
+    }
+    verify('draft',[]);
+    action('draft',[8,5]);verify('draft',[5,8]);
+    action('initialTeam',[8,3,5,7]);verify('initial',[3,5,7,8]);
+    if(mode==='sequential'){
+      while(r.phase==='discussion'){
+        const v=viewRoom(r,leader,time);act(r,v.discussion.speakerId,'endVoiceTurn',{epoch:v.voice.epoch});
+      }
+      verify('revising',[3,5,7,8]);
+    }
+    action('draft',[3,5,8]);verify('revising',[3,5,8]);
+    action('draft',[3,5,6,8]);verify('revising',[3,5,6,8]);
+    action('finalTeam',[3,5,6,8]);verify('final',[3,5,6,8]);
+    for(const id of ids)act(r,id,'vote',{approve:false});
+    verify('final',[3,5,6,8]);
+    advanceClock(r,r.revealState.endsAt);
+    verify('draft',[]);
+  }
 });
 
 test('known allies stay visible through every active phase and end with the game',()=>{

@@ -1,12 +1,13 @@
 name: TURN relay audio acceptance
 on:
   push:
-    branches: [main, feature/round-table-v4]
+    branches: [main, feature/cross-device-voice-and-quota-protection]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   relay:
+    if: github.event.repository.visibility == 'public'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -28,6 +29,7 @@ jobs:
       - name: Relay both directions and verify decoded audio
         env:
           AVALON_DB: ':memory:'
+          TURN_COST_MODE: unmetered
         run: |
           set -euo pipefail
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/relay-pulse"

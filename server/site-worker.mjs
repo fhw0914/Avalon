@@ -39,10 +39,10 @@ function assetResponse(request, pathname) {
 }
 
 export default {
-  fetch(request, env) {
+  async fetch(request, env) {
     const path = new URL(request.url).pathname;
-    return (path === '/api' || path.startsWith('/api/'))
-      ? api.handleApi(request, env)
-      : assetResponse(request, path);
+    if(path==='/api'||path.startsWith('/api/'))return api.handleApi(request,env);
+    await api.accountWorkerAsset(env);
+    return assetResponse(request,path);
   },
 };

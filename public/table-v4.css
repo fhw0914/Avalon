@@ -131,3 +131,45 @@ body:has(.v4-workspace)>.site-footer{display:none}
   .v4-workspace .rr-main{min-height:310px}
   .v4-dock{position:sticky;bottom:0}
 }
+
+/* The same public nomination sits within the inner ring for every seat. Its
+   width follows the actual plaque radius, including when the ledger is resized. */
+.rt-team-center {
+  box-sizing:border-box;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:1;
+  display:grid;justify-items:center;align-content:center;gap:4px;
+  width:min(228px,calc(1.64 * var(--inner-x) - var(--plaque-size) - 5px));
+  padding:6px 7px 5px;border:1px solid #cea659;border-radius:6px;
+  background:linear-gradient(150deg,#352e21f7,#201e19f7);color:#ffe5ab;
+  box-shadow:inset 0 0 0 2px #392a18,0 2px 9px #140e0abb;text-align:center;pointer-events:none;
+}
+.rt-team-center[data-team-state=draft],.rt-team-center[data-team-state=revising]{border-style:dashed}
+.rt-team-center[data-team-state=final]{border:3px double #f7cf72;background:linear-gradient(155deg,#443422fa,#231d17fa)}
+.rt-team-center>strong{font:650 clamp(.9rem,2.1cqw,1.2rem)/1.06 var(--serif,Georgia,serif);text-wrap:balance}
+.rt-team-center>small{color:#e7d5aa;font:600 .78rem/1.05 var(--sans,system-ui);font-variant-numeric:tabular-nums}
+.rt-team-digits{max-width:100%;display:flex;justify-content:center;flex-wrap:wrap;gap:3px}
+.rt-team-digits>b{display:grid;place-items:center;min-width:1.43em;height:1.45em;padding:0 2px;box-sizing:border-box;border:1px solid #ffd78b;border-radius:3px 3px 7px 7px;background:linear-gradient(145deg,#fff0b9,#deb56c);color:#38270e;font:700 clamp(1.04rem,2.7cqw,1.48rem)/1 Georgia,serif;font-variant-numeric:tabular-nums}
+.rt-team-empty{color:#dbbf85;line-height:1}
+.v4-workspace .rt-seat-plaque.in-team{
+  border-color:#ffe5a8;color:#30200a;background:radial-gradient(ellipse at 38% 20%,#fff1bd,#edc568 60%,#c19138);
+  box-shadow:inset 0 0 0 2px #91682c,inset 0 0 0 3px #ffdf8f,0 0 0 2px #eac86b,0 0 13px #ffcf617a;
+}
+.v4-workspace .rt-round-board .rt-seat.in-team{border-color:#f2c66e;background:linear-gradient(145deg,#53402c,#2a251c);box-shadow:inset 0 0 0 1px #a17a36,0 0 7px #ffd3764b}
+.v4-workspace .rt-plaque-shield{color:#fff2bb;background:#70521d;border:1px solid #f5d78f;box-shadow:0 1px 2px #332000}
+.v4-workspace .rt-round-board .rt-seat.turn-current{border-color:#edd59f}
+.v4-workspace .rt-round-board .rt-seat:is(.voice-speaking,.ai-speech-active){border-color:#a6ebc7;box-shadow:0 0 0 2px #93d1b1,0 0 12px #66bc95}
+.rt-heading-mode,.rt-mode-tag{display:flex;align-items:center}
+.rt-heading-mode{gap:5px 10px;flex-wrap:wrap}
+.rt-mode-tag{width:max-content;gap:5px;padding:3px 7px;border:1px solid #7b6d4e;border-radius:12px;background:#24281e;color:#e3cea1;font:550 .76rem/1.18 var(--sans,system-ui);white-space:nowrap}
+@container(max-width:540px){
+  .rt-team-center{gap:3px;padding:4px 3px;border-radius:4px}
+  .rt-team-center>strong{font-size:.83rem}.rt-team-center>small{font-size:.68rem}
+  .rt-team-digits{gap:2px}.rt-team-digits>b{min-width:1.32em;height:1.4em;font-size:1rem}
+}
+@container(max-width:330px){
+  .rt-team-center{width:min(104px,calc(1.66 * var(--inner-x) - var(--plaque-size) - 2px));gap:2px;padding:3px 2px}
+  .rt-team-center>strong{font-size:.77rem}.rt-team-center>small{font-size:.64rem}
+  .rt-team-digits>b{font-size:.9rem}
+}
+@media(max-width:760px){
+  .rt-heading-mode{gap:2px 6px}.rt-mode-tag{padding:2px 5px;font-size:.68rem;gap:3px}.rt-mode-tag svg{width:11px;height:11px}
+}

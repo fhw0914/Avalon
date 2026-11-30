@@ -1,5 +1,7 @@
 # 免费额度与运行成本 / Quotas and operating costs
 
+[V5 当前托管、保护阈值、两种发言模式与真机验证范围 / Current V5 hosting, resource limits, discussion modes and physical-device test scope](V5.md)
+
 以下为 2026-11-29 查阅的官方公开额度。适用于你自己的 GitHub Pages 和 Cloudflare 账号。当前额度以提供商页面为准。These limits apply to a deployment on your own GitHub and Cloudflare accounts; a separate managed hosting provider sets its own terms.
 
 | 服务 / Service | 免费额度 / Free allocation | 影响 / Operational effect |
@@ -48,4 +50,4 @@ The download includes the lockfile, engine preparation and game source, document
 
 公共部署默认使用浏览器 WebRTC 点对点音频和 STUN 地址发现。WebSocket 与 HTTPS 承载房间状态和信令，音频不经过这两个端点。全桌自由通话最多需要 45 对连接，顺序发言时最多是 1 位发言者对 9 位听众。无法接通的设备仍可按当前轮次打字。
 
-Use an existing TURN server for networks that block direct ICE. Set `TURN_URLS` and the backend secret `TURN_SHARED_SECRET` to issue short-lived credentials. A relay consumes bandwidth. An SFU can centrally restrict media forwarding and reduce each speaker’s upstream traffic, and requires ongoing hosting, monitoring and egress. This project has not provisioned a paid relay, SFU or speech service. The relay acceptance workflow can run temporary coturn on a CI runner. Its results concern the test network. See the current evidence for any real-device or cross-network results. [Voice deployment](voice-ai.md) · [Test results](test-results.md)
+Use an existing TURN server for networks that block direct ICE. Only for an independently verified unmetered relay, set `TURN_COST_MODE=unmetered`, `TURN_URLS` and the backend secret `TURN_SHARED_SECRET` to issue short-lived credentials. A relay consumes bandwidth. An SFU can centrally restrict media forwarding and reduce each speaker’s upstream traffic, and requires ongoing hosting, monitoring and egress. This project has not provisioned a paid relay, SFU or speech service. The relay acceptance workflow can run temporary coturn on a CI runner. Its results concern the test network. See the current evidence for any real-device or cross-network results. [Voice deployment](voice-ai.md) · [Test results](test-results.md)

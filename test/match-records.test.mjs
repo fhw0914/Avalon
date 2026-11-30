@@ -62,3 +62,23 @@ test('panel has exactly three accessible tabs, selects one, keeps notes distinct
  assert.equal(clampWidth(0),33.33);assert.equal(clampWidth(-450),26);assert.equal(clampWidth(800),46);
  assert.ok(!renderRecordPanel(makeState([],[]),'secret draft').includes('secret draft'));
 });
+
+test('live draft and settled proposals identify the players added and removed without inferring unknown legacy lineups',()=>{
+  for(const lang of ['en','zh']){
+    const saved=proposal('saved',1,true),same=proposal('same',2,false,['p4','p1']);
+    const s=makeState([saved,same],[],lang);
+    const rows=publicAttempts(s.v.history,s.v.results);
+    assert.deepEqual(rows[0].changes,{added:['p2'],removed:['p1']});
+    assert.deepEqual(rows[1].changes,{added:[],removed:[]});
+    Object.assign(s.v,{phase:'discussion',settings:{voiceMode:'free'},leaderId:'p2',quest:3,attempt:2,
+      initialTeam:['p1','p4'],team:['p3','p4']});
+    const html=renderRecordPanel(s,'');
+    const live=html.split('data-active-proposal')[1].split('</section>')[0];
+    assert.match(live,/data-record-field="added"[^<]*><span[^>]*><b>3<\/b>/);
+    assert.match(live,/data-record-field="removed"[^<]*><span[^>]*><b>1<\/b>/);
+    assert.ok(html.includes(lang==='en'?'Same players':'队员未变'));
+    assert.ok(!html.includes('SECRET'));
+    delete saved.initialTeam;
+    assert.equal(publicAttempts([saved])[0].changes,null);
+  }
+});

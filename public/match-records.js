@@ -7,6 +7,11 @@ const tabs=['overview','proposals','chat'];
 const text=(s,k,p)=>recordsText(s.ctx.lang,k,p);
 const badge=(name,style='')=>'<span class="rr-badge '+style+'">'+esc(name)+'</span>';
 
+function teamChanges(initial,team) {
+  if(!Array.isArray(initial))return null;
+  return {added:team.filter(id=>!initial.includes(id)),removed:initial.filter(id=>!team.includes(id))};
+}
+
 // Derive a public ledger from settled proposals and aggregate quest results only.
 // A rejected targeted quest can change number before the next attempt. In older
 // saves the rejection track supplies the ordinal and the initial team was not saved.
@@ -21,6 +26,7 @@ export function publicAttempts(history=[],results=[]) {
     const r=results[questIndex];
     const row={index,quest:h.quest,attempt:h.attempt??ordinal,leaderId:h.leaderId,
       initialTeam:Array.isArray(h.initialTeam)?[...h.initialTeam]:null,
+      changes:teamChanges(h.initialTeam,h.team),
       team:[...h.team],votes:Object.fromEntries(Object.entries(h.votes??{}).filter(([,v])=>typeof v==='boolean')),
       approved:!!h.approved,questIndex,
       mission:r?{team:[...r.team],success:!!r.success,failCount:r.failCount,successCount:r.successCount,score:scores.get(questIndex)}:null};
@@ -46,6 +52,26 @@ function status(s,row) {
 function field(s,key,label,body) {
   return '<div class="rr-field"><dt>'+esc(text(s,label))+'</dt><dd data-record-field="'+key+'">'+body+'</dd></div>';
 }
+function changeFields(s,changes) {
+  if(!changes||!changes.added.length&&!changes.removed.length)
+    return field(s,'changes','changes',esc(text(s,changes?'unchanged':'notRecorded')));
+  return (changes.removed.length?field(s,'removed','removed',seats(s,changes.removed)):'')+
+    (changes.added.length?field(s,'added','added',seats(s,changes.added)):'');
+}
+
+function activeProposal(s) {
+  const {v}=s;
+  if(!['propose','initialTeam','discussion','freeDiscussion','finalTeam','vote'].includes(v.phase)||!Array.isArray(v.team))return '';
+  const opening=['propose','initialTeam'].includes(v.phase);
+  const initial=opening?null:v.initialTeam, locked=v.phase==='vote', changes=teamChanges(initial,v.team);
+  let fields=field(s,'leader','leader',seats(s,[v.leaderId]));
+  if(initial?.length)fields+=field(s,'initial','initial',seats(s,initial));
+  if(opening||locked||v.phase==='finalTeam'||v.settings.voiceMode==='free'){
+    fields+=field(s,locked?'final':'draft',locked?'final':'currentDraft',v.team.length?seats(s,v.team):'—');
+    if(initial?.length)fields+=changeFields(s,changes);
+  }
+  return '<section class="rr-quest-group rr-active-proposal" data-active-proposal><h3>'+esc(text(s,'inProgress'))+' · '+esc(s.t('questAttempt',{q:v.quest,a:v.attempt||1}))+'</h3><dl>'+fields+'</dl></section>';
+}
 function voteList(s,row,yes) {
   const values=Object.entries(row.votes).filter(([,value])=>value===yes).sort(([a],[b])=>Number(seat(s,a))-Number(seat(s,b)));
   return '<div class="rr-vote-line '+(yes?'yes':'no')+'"><b>'+icon(yes?'check':'cross',14)+esc(text(s,yes?'yes':'no'))+' <span data-record-field="'+(yes?'yes':'no')+'">'+values.length+'</span></b><div>'+
@@ -62,7 +88,7 @@ function detail(s,row,latest) {
   return '<details class="rr-attempt'+(latest?' latest':'')+'" data-attempt-index="'+row.index+'" data-record="'+row.index+'" '+(open?'open':'')+'>'+
     '<summary data-record-summary="'+row.index+'"><span><strong>'+esc(text(s,'round',{n:row.attempt}))+'</strong> '+(latest?'<small>'+esc(text(s,'latest'))+'</small>':'')+
     '</span>'+badge(s.t(row.approved?'approved':'rejected'),row.approved?'passed':'rejected')+'</summary><div class="rr-detail">'+
-    '<dl>'+field(s,'leader','leader',seats(s,[row.leaderId]))+field(s,'initial','initial',seats(s,row.initialTeam))+field(s,'final','final',seats(s,row.team))+'</dl>'+
+    '<dl>'+field(s,'leader','leader',seats(s,[row.leaderId]))+field(s,'initial','initial',seats(s,row.initialTeam))+field(s,'final','final',seats(s,row.team))+changeFields(s,row.changes)+'</dl>'+
     '<h4>'+esc(text(s,'publicBallots'))+'</h4>'+voteList(s,row,true)+voteList(s,row,false)+
     '<button class="rt-text-btn" type="button" data-open-vote="'+row.index+'" aria-label="'+esc(q+' · '+text(s,'round',{n:row.attempt})+' · '+s.t('viewVoteResult'))+'">'+esc(s.t('viewVoteResult'))+'</button>'+result+'</div></details>';
 }
@@ -78,14 +104,15 @@ function overview(s,rows) {
       '<td>'+(r.mission?r.mission.failCount:'—')+'</td><td>'+status(s,r)+'</td></tr>').join('')+'</tbody></table></div>';
 }
 function proposals(s,rows) {
-  if(!rows.length)return empty(s);
+  const live=activeProposal(s);
+  if(!rows.length)return live||empty(s);
   // Keep chronology, even if targeting returns to the same quest after intervening proposals.
   const groups=[];
   for(const row of rows) {
     if(groups.at(-1)?.quest!==row.quest)groups.push({quest:row.quest,rows:[]});
     groups.at(-1).rows.push(row);
   }
-  return groups.map(g=>'<section class="rr-quest-group"><h3>'+esc(s.t('quest',{n:g.quest}))+'</h3>'+g.rows.map(r=>detail(s,r,r.index===rows.length-1)).join('')+'</section>').join('');
+  return live+groups.map(g=>'<section class="rr-quest-group"><h3>'+esc(s.t('quest',{n:g.quest}))+'</h3>'+g.rows.map(r=>detail(s,r,r.index===rows.length-1)).join('')+'</section>').join('');
 }
 function recent(s,rows,compact=false) {
   const latest=rows.at(-1);

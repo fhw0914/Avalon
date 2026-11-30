@@ -135,7 +135,9 @@ async def submit_team(clients, stage):
 
 
 async def join_voice(p):
-    await voice_btn(p,'join').click()
+    await expect(p.page.locator('.voice-panel')).to_be_visible()
+    if await p.page.locator('.voice-panel').get_attribute('data-joined')!='true':
+        await voice_btn(p,'join').click()
     await voice_btn(p,'mic').click()
     try:
         await expect(voice_btn(p,'mic')).to_have_attribute('aria-pressed','true',timeout=12_000)
@@ -455,14 +457,14 @@ async def denied_game(browser,url):
     print('PASS microphone denial preserves chat and readiness',flush=True)
 
 
-def write_tone(path,frequency):
+def write_tone(path,frequency,level=1.0):
     rate=48000
     samples=bytearray()
     for i in range(rate*2):
         t=i/rate
         envelope=.23+.62*(.5-.5*math.cos(2*math.pi*3*t))
         sample=.65*math.sin(2*math.pi*frequency*t) + .08*math.sin(4*math.pi*frequency*t)
-        samples.extend(struct.pack('<h',round(envelope*sample*32767)))
+        samples.extend(struct.pack('<h',round(envelope*sample*32767*level)))
     with wave.open(str(path),'wb') as wav:
         wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(rate);wav.writeframes(samples)
 
@@ -473,12 +475,13 @@ BROWSER_FLAGS=['--use-fake-device-for-media-stream','--autoplay-policy=no-user-g
 
 class NativeDevices:
     """Chromium fake WAV microphones are per-process. Give every human a dedicated native capture device."""
-    def __init__(self,chromium,temp,native_only=False):
-        self.chromium=chromium;self.temp=Path(temp);self.browsers=[];self.native_only=native_only
+    def __init__(self,chromium,temp,native_only=False,output_sinks=None):
+        self.chromium=chromium;self.temp=Path(temp);self.browsers=[];self.native_only=native_only;self.output_sinks=output_sinks
     async def browser_for(self,index):
         path=self.temp/f'seat-{index}.wav'
         write_tone(path,360+135*index)
-        browser=await self.chromium.launch(channel='chromium',headless=not bool(os.getenv('DISPLAY')),args=[*BROWSER_FLAGS,'--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+str(path)])
+        media={'env':{**os.environ,'PULSE_SINK':self.output_sinks[index]},'ignore_default_args':['--mute-audio']} if self.output_sinks else {}
+        browser=await self.chromium.launch(channel='chromium',headless=not bool(os.getenv('DISPLAY')),**media,args=[*BROWSER_FLAGS,'--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+str(path)])
         self.browsers.append(browser)
         return browser
     async def close(self):

@@ -143,3 +143,21 @@ test('remote OS voices and incompatible languages never receive the sentence; a 
   await Promise.resolve();await Promise.resolve();assert.equal(e.speech.status.enabled,false);
   assert.deepEqual(e.errors,['ttsFailed']);assert.equal(e.actions.at(-1).enabled,false);
 });
+
+test('open discussion narration yields locally to an active human, retaining written responses without capturing or uploading audio',async t=>{
+  const e=environment();t.after(()=>e.speech.destroy());
+  e.state.view.settings.voiceMode='free';
+  e.state.view.phase=e.state.view.phaseId='discussion';
+  const talking=active=>e.win.dispatchEvent(new CustomEvent('avalon:humanSpeaking',{detail:{active}}));
+  e.speech.update();await e.speech.enable();
+  talking(true);
+  e.state.view.chat.push(e.line('quiet'));
+  e.state.view.playback={messageId:'quiet',needsAck:true};e.speech.update();
+  assert.equal(e.spoken.length,0);assert.equal(e.actions.at(-1).messageId,'quiet');
+  talking(false);
+  e.state.view.chat.push(e.line('speaking'));e.state.view.playback={messageId:'speaking',needsAck:true};
+  e.speech.update();await Promise.resolve();assert.equal(e.spoken.length,1);
+  talking(true);assert.equal(e.cancelled,1);assert.equal(e.actions.at(-1).messageId,'speaking');
+  e.state.view.playback=null;talking(false);e.speech.update();assert.equal(e.spoken.length,1);
+  assert.equal(e.recognizer,null);
+});
