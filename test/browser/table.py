@@ -9,7 +9,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from playwright.async_api import async_playwright, expect
 from v4_board import capture_sizes, own_label, visible_workspace
-from round_checks import board_geometry, check_records, lamp, private_card, records_tab, scene_performance, screenshot
+from round_checks import board_geometry, check_records, lamp, private_card, records_tab, scene_performance, screenshot, open_room_tool
 
 
 def control(page, action):
@@ -18,8 +18,14 @@ def control(page, action):
 
 
 async def set_language(page, value):
-    await page.locator('#language').click()
-    await page.locator(f'#language-menu [data-lang="{value}"]').click()
+    if await page.locator('.v4-workspace').is_visible():
+        personal = await open_room_tool(page, 'prefs')
+        await personal.locator('[data-personal-language]').select_option(value)
+        await personal.locator('[data-room-action="close"]').click()
+        await expect(personal).to_be_hidden()
+    else:
+        await page.locator('#language').click()
+        await page.locator(f'#language-menu [data-lang="{value}"]').click()
     await page.wait_for_function("lang => document.documentElement.lang.startsWith(lang)", arg=value)
 
 
@@ -160,12 +166,10 @@ async def run(url, screenshots, executable=None,mode='sequential'):
                 await asyncio.sleep(.5)
             await expect(pages[0].locator('.rt-chat-line p').last).to_have_text(messages[-1])
             await records_tab(pages[0],'overview')
-            await control(pages[0],'roomMenu').click()
-            await expect(control(pages[0],'invite')).to_be_enabled()
-            await control(pages[0],'close').click()
-            await control(pages[0],'settings').click()
+            room_settings = await open_room_tool(pages[0], 'settings')
+            await expect(room_settings.locator('[data-room-action="invite"]')).to_be_enabled()
+            await room_settings.locator('[data-settings-tab="voiceRoom"]').click()
             await expect(control(pages[0],'saveSettings')).to_be_enabled()
-            await pages[0].locator('[data-settings-tab="voiceRoom"]').click()
             await expect(pages[0].locator('[data-room-input="voiceEnabled"]')).to_be_checked()
             voice_mode=pages[0].locator('select[data-room-input=voiceMode]')
             await voice_mode.select_option(mode)
@@ -355,11 +359,10 @@ async def run(url, screenshots, executable=None,mode='sequential'):
             await capture(pages[0], screenshots, 'final-reveal')
             state = await perform(pages[0], 'rematch')
             assert state['phase'] == 'lobby' and state['revealed'] is None
-            # Only these five synthetic seats exist in this room. The last lobby
-            # departure removes the room from the database.
+            # Returning all synthetic seats to the hall leaves the room eligible for expiry.
             for page in reversed(pages):
                 await expect(control(page, 'ready')).to_be_visible()
-                await control(page, 'roomMenu').click()
+                await open_room_tool(page, 'settings')
                 await control(page, 'leave').click()
                 await perform(page, 'doLeave', 'leave')
             print('PASS: V4 single-screen board and dock, independently scrolling desktop rail, mobile records drawer, correct public ballots and anonymous quest records, hall lighting; five browser profiles; desktop/mobile; invite/code; language; reload; private recognition; clockwise speech with seat changes; rejection/reproposal; five vote reveals; four anonymous Quest reveals (three successes and one sabotage); assassination; rematch.')

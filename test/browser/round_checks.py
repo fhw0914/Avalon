@@ -9,6 +9,21 @@ from playwright.async_api import expect
 EVIL={'assassin','morgana','mordred','minion','oberon'}
 
 
+async def open_room_tool(page, name):
+    toolbar = page.locator('[data-shell-tools]')
+    await expect(toolbar).to_be_visible()
+    more = toolbar.locator('[data-room-action="moreTools"]')
+    if await more.is_visible():
+        await more.click()
+        launcher = page.locator('dialog[open][data-modal="moreTools"]')
+    else:
+        launcher = toolbar
+    await launcher.locator(f'[data-room-action="{name}"]').click()
+    dialog = page.locator(f'dialog[open][data-modal="{name}"]')
+    await expect(dialog).to_be_visible()
+    return dialog
+
+
 async def records_tab(page,tab):
     opener=page.locator('[data-records-open]')
     control=page.locator(f'[data-records-tab="{tab}"]')
@@ -249,7 +264,7 @@ async def scene_performance(original,phone):
             assert data['reduced']
             assert await page.locator('.rt-shell').evaluate("e=>getComputedStyle(e,'::before').animationName==='none'")
         else:
-            await page.locator('[data-room-action="prefs"]:visible').first.click()
+            await open_room_tool(page, 'prefs')
             motion=page.locator('dialog[open] [data-room-input="motion"]')
             await motion.uncheck()
             assert await page.locator('.rt-shell').evaluate("e=>e.classList.contains('rt-no-motion')&&getComputedStyle(e,'::before').animationName==='none'")

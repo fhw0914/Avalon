@@ -6,6 +6,15 @@ case "$1" in
   board) scenes='mode-sequential mode-free sequential-initial-team free-initial-team sequential-mobile-team free-mobile-team sequential-final-ballot free-final-ballot quota-admin quota-stopped quota-public quota-new-rooms quota-numeric-stop' ;;
   media) scenes='voice-diagnostics' ;;
   lifecycle) version=v6; scenes='host-management kick-confirmation expiry-warning' ;;
+  toolbar)
+    version=v7
+    scenes=''
+    for language in zh en; do
+      for scene in toolbar room-settings personal-audio rules-help mobile-menu; do
+        scenes+=" $scene-$language"
+      done
+    done
+    ;;
   *) exit 2 ;;
 esac
 captures=$2

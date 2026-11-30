@@ -1,4 +1,6 @@
 const shapes = {
+ more:'<circle cx="4" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="20" cy="12" r="1.5"/>',
+ chevron:'<path d="m9 5 7 7-7 7"/>',back:'<path d="m15 5-7 7 7 7"/>',
  shield:'<path d="M12 2.5 20 6v6c0 4.7-4.5 7.8-8 9.5C8.5 19.8 4 16.7 4 12V6Z"/>',
  crown:'<path d="m3 7 4.5 3L12 4l4.5 6L21 7l-2 10H5zM6 20h12"/>',
  sword:'<path d="m15 3 6-1-1 6-10 10-4-4ZM4 12l8 8m-5-3-4 4m-2-2 4 4"/>',

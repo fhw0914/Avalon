@@ -1,4 +1,8 @@
 const phrases = {
+  personalAudio:['个人与音频','Personal & audio'],helpRules:['帮助与规则','Help & rules'],moreTools:['更多','More'],
+  menuBack:['返回上一级','Back'],roomInfo:['房间信息','Room info'],roomActions:['房间操作','Room actions'],
+  currentSetup:['本桌设置','Table setup'],setupLocked:['本局设置已锁定。下一局开始前可由房主修改。','Game settings are locked until the next lobby.'],
+  seatsTaken:['{n} / {total} 席','{n} / {total} seats'],
   management:['房间管理','Room management'],managePlayer:['管理 {name}','Manage {name}'],
   seatMenu:['点空位入座，点玩家管理或换座。','Select an empty seat to move, or a player to manage their seat.'],
   requestSwap:['申请交换座位','Request a seat swap'],

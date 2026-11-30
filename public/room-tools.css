@@ -1,0 +1,157 @@
+/* Table navigation shares the same bronze controls as the action dock. */
+body:has(.v4-workspace) .header-controls,
+body:has(.v4-workspace) .main-nav [data-nav=guide] {
+  display: none;
+}
+.v4-top [data-shell-tools] {
+  gap: 6px;
+  flex: none;
+}
+.v4-top .v4-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  min-width: 36px;
+  padding: 0 11px;
+  color: #e7d8b9;
+  border-color: #665b44;
+  font: 550 .83rem/1.2 var(--sans, system-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.v4-top .v4-tool svg,
+.v7-more-list svg {
+  color: #dec18a;
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.v4-top .v4-tool:is(:hover, [aria-expanded=true]),
+.v7-more-list .rt-btn:hover {
+  background: #39372b;
+  border-color: #bca06d;
+}
+.v4-tool:focus-visible,
+.rt-dialog :is(.v7-back, .v7-more-list button, .rt-setting-tabs button, .v7-room-actions button):focus-visible {
+  outline: 2px solid #f5d395;
+  outline-offset: 2px;
+}
+.rt-dialog:is([data-modal=settings],[data-modal=prefs],[data-modal=help],[data-modal=moreTools]) {
+  width: min(35rem, calc(100% - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: min(90dvh, 50rem);
+  border-radius: 8px;
+  background: #1c201a;
+}
+.rt-dialog:is([data-modal=settings],[data-modal=prefs],[data-modal=help],[data-modal=moreTools]) > header {
+  flex: none;
+  padding: 12px 17px;
+  background: #252820;
+  border-bottom-color: #5d543f;
+}
+.rt-dialog .v7-back {
+  flex: none;
+  margin: 0;
+}
+.rt-dialog .v7-back + h2 {
+  flex: 1;
+}
+.rt-dialog[data-modal=settings] .rt-setting-tabs {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 13px;
+}
+.rt-dialog[data-modal=settings] .rt-setting-tabs button {
+  min-height: 34px;
+  flex: 0 1 auto;
+  padding: 5px 10px;
+  overflow-wrap: anywhere;
+}
+.v7-panel-group + .v7-panel-group {
+  border-top: 1px solid var(--rt-line);
+  margin-top: 18px;
+  padding-top: 15px;
+}
+.v7-panel-group h3,
+.personal-group h3 {
+  color: #e1c99a;
+  font: 600 1.05rem/1.4 var(--serif, Georgia, serif);
+  margin: 0 0 9px;
+}
+.v7-room-facts {
+  display: grid;
+  margin: 0;
+}
+.v7-room-facts > div {
+  display: grid;
+  grid-template-columns: minmax(6rem, 40%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid #383d32;
+}
+.v7-room-facts dt { color: #b8baaa; }
+.v7-room-facts dd {
+  margin: 0;
+  color: var(--rt-paper);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+[data-room-lock] { color: #e0cda9; }
+.v7-room-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.v7-room-actions .rt-btn { margin: 0; }
+.rt-dialog .v7-more-list { display: grid; gap: 8px; }
+.rt-dialog .v7-more-list .rt-btn {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  min-height: 48px;
+  margin: 0;
+  padding: 9px 13px;
+  text-align: start;
+  color: #eee6d3;
+}
+.v7-more-list .rt-btn svg:last-child { width: 14px; height: 14px; }
+@media (min-width: 761px) and (max-width: 1040px) {
+  .v4-top { gap: 8px; }
+  .v4-top .v4-tool { padding: 0 7px; gap: 4px; }
+  .v4-progress { gap: 5px; }
+}
+@media (min-width: 761px) and (max-width: 900px) {
+  .v4-top .v7-tool-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+}
+@media (max-width: 760px) {
+  .v4-top .v4-tool {
+    height: 44px;
+    min-width: 44px;
+    padding: 0 12px;
+    font-size: .86rem;
+  }
+  .rt-dialog[data-modal=moreTools] {
+    inset: auto 0 0;
+    margin: 0 auto;
+    width: 100%;
+    max-width: 38rem;
+    max-height: 85dvh;
+    border-radius: 12px 12px 0 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .rt-dialog[data-modal=moreTools] .rt-dialog-body { padding: 13px 16px 16px; }
+  .rt-dialog[data-modal=settings] .rt-setting-tabs button { min-height: 40px; }
+}
