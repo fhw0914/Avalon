@@ -1,4 +1,4 @@
-import {quotaCache} from './quota-client.js';
+import {quotaCache,quotaError,isQuotaError} from './quota-client.js';
 import {openRoomChannel} from './room-channel.js';
 import {icon} from './icons.js';
 import {translate} from './strings.js';
@@ -16,42 +16,83 @@ const store = {
   remove(k) { try { localStorage.removeItem('avalon.'+k); } catch { /* unavailable */ } }
 };
 const budget=quotaCache(store,new URL(api||location.origin).host);
-let resetTimer;
+let resetTimer,appliedStop='',lastStage=null,reopenAfterBudget;
+const httpInFlight=new Map();
 function paused(){return !session?.local && !!budget.read().QUOTA_STOPPED;}
 function budgetMessage(data) {
-  const recorded=budget.record(data);
-  if(!recorded) return;
-  if(!session?.local && data.error==='QUOTA_STOPPED'){
-    clearTimeout(pollTimer);roomChannel?.close();roomChannel=null;closeMedia();
-    if(dialog.open)dialog.close();
-    if(session)showRestore();else landing();
-  } else if(!session?.local && data.error==='QUOTA_OPTIONAL') {
-    disconnectVoice();
-    if(view)queueMicrotask(paintRoom);
-  }
-  paintBudget();
+  if(isQuotaError(data?.error)) {budget.record(data);syncBudget();}
 }
-function paintBudget(){
-  clearTimeout(resetTimer);
-  const el=byId('quota-notice'),items=budget.read(),code=Object.keys(items)[0];
-  el.hidden=!code||!!session?.local;el.replaceChildren();
+function stopFor(path,body) {
+  const code=budget.forPath(path,body);
   if(!code)return;
-  if(!el.hidden) {
-    const message=document.createElement('strong');message.textContent=t(code);el.append(message);
+  syncBudget();
+  throw quotaError({error:code,...budget.read()[code]});
+}
+function syncBudget() {
+  const items=budget.read();
+  const code=!session?.local && (items.QUOTA_STOPPED?'QUOTA_STOPPED':items.QUOTA_OPTIONAL?'QUOTA_OPTIONAL':'');
+  const signature=code?JSON.stringify([code,items[code].resetAt,items[code].reason]):'';
+  const previous=appliedStop,changed=signature!==previous;
+  appliedStop=signature;
+  if(changed && code) {
     const stop=items[code];
+    window.dispatchEvent(new CustomEvent('avalon:quota-stop',{detail:{resetAt:stop.resetAt}}));
+    for(const [controller,path] of httpInFlight) {
+      if(code==='QUOTA_STOPPED'||path.endsWith('/voice'))controller.abort();
+    }
+    if(code==='QUOTA_STOPPED') {
+      clearTimeout(pollTimer);roomChannel?.close(code);roomChannel=null;reopenAfterBudget=null;closeMedia();
+      if(dialog.open) dialog.close();
+      if(session)showRestore();
+    } else {
+      disconnectVoice();
+      if(view)queueMicrotask(paintRoom);
+    }
+  }
+  paintBudget(items);
+  if(changed && previous && session && !session.local && !items.QUOTA_STOPPED) {
+    if(!roomChannel){reopenAfterBudget=session;refresh();}
+    else if(view)paintRoom();
+  }
+}
+function observeStage(data) {
+  const q=data?.quota;
+  if(!q||!['normal','warning','restricted','optional-off','admission-closed','stopped'].includes(q.stage)) return;
+  const before=lastStage;
+  lastStage=q.stage==='normal'?null:q;
+  // Every successful authoritative response can also report a threshold crossing.
+  // Stop eligibility immediately, including active media, before its next heartbeat.
+  const scopes={restricted:['QUOTA_CREATE'],'optional-off':['QUOTA_OPTIONAL'],
+    'admission-closed':['QUOTA_OPTIONAL','QUOTA_ADMISSION'],stopped:['QUOTA_STOPPED']};
+  let changed=false;
+  for(const code of scopes[q.stage]||[]) {
+    if(!budget.read()[code])changed=budget.record({error:code,reason:'reported-stage',resetAt:q.resetAt})||changed;
+  }
+  if(changed)syncBudget();
+  else if(before?.stage!==lastStage?.stage || before?.resetAt!==lastStage?.resetAt)paintBudget();
+}
+function paintBudget(items=budget.read()){
+  clearTimeout(resetTimer);
+  if(lastStage?.resetAt && lastStage.resetAt<=Date.now()) lastStage=null;
+  const el=byId('quota-notice'),code=Object.keys(items)[0];
+  el.hidden=(!code&&!lastStage)||!!session?.local;el.replaceChildren();
+  if(!el.hidden) {
+    const stageText={warning:'quotaWarning',restricted:'QUOTA_CREATE','optional-off':'QUOTA_OPTIONAL','admission-closed':'QUOTA_ADMISSION',stopped:'QUOTA_STOPPED'};
+    const message=document.createElement('strong');message.textContent=t(code||stageText[lastStage.stage]);el.append(message);
+    const stop=code?items[code]:lastStage;
     const detail=document.createElement('span');
     if(stop.resetAt)detail.textContent=t('quotaReset')+' '+new Date(stop.resetAt).toLocaleString(lang==='zh'?'zh-CN':'en');
     else if(stop.reason==='sites-window-ended')detail.textContent=t('quotaWindow');
     else detail.textContent=t('quotaManual');
     el.append(detail);
-    if(stop.resetAt===null && stop.reason!=='sites-window-ended'){
+    if(code && stop.resetAt===null && stop.reason!=='sites-window-ended'){
       const retry=document.createElement('button');retry.className='foot-guide';retry.textContent=t('quotaRecheck');
-      retry.onclick=()=>{budget.clearManual();paintBudget();if(session&&!session.local){startChannel(session);refresh();}else if(!session)landing();};
+      retry.onclick=()=>{budget.clearManual(code);syncBudget();};
       el.append(retry);
     }
   }
-  const times=Object.values(items).map(v=>v.resetAt).filter(Number.isFinite);
-  if(times.length)resetTimer=setTimeout(()=>{paintBudget();if(!paused()&&session&&!session.local){if(!roomChannel)startChannel(session);refresh();}else if(!session)landing();},Math.min(2147483000,Math.max(1,Math.min(...times)-Date.now()+50)));
+  const next=Math.min(budget.nextChange(items)??Infinity,lastStage?.resetAt??Infinity);
+  if(Number.isFinite(next))resetTimer=setTimeout(syncBudget,Math.min(2147483000,Math.max(1,next-Date.now()+1)));
 }
 let lang = store.get('language')==='en'?'en':'zh';
 let roomChannel, refreshOwner, desiredRevision=-1;
@@ -136,28 +177,39 @@ function paintForm(values) {
 }
 async function request(path,{method='GET',body,token}={}) {
   if(path.startsWith('/api/rooms/practice/'))return practiceRequest(path,{method,body,token});
-  const limited=budget.forPath(path,body);if(limited)throw new Error(limited);
+  stopFor(path,body);
   if(session && roomChannel?.ready && token===session.token){
     const base='/api/rooms/'+session.code+'/';
     const op=method==='GET'&&path===base+'state'?'state':method==='POST'&&path===base+'voice'?'voice':null;
     if(op) {
-      try {return await roomChannel.read(op,body);}
-      catch(error){if(error.message!=='NETWORK')throw error;}
+      try {const data=await roomChannel.read(op,body);observeStage(data);return data;}
+      catch(error){stopFor(path,body);if(error.message!=='NETWORK')throw error;}
     }
   }
+  stopFor(path,body);
   const headers={};
   if(token) headers.Authorization='Bearer '+token;
   if(body) headers['Content-Type']='application/json';
-  let res;
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
+  httpInFlight.set(controller,path);
+  let res,payload;
   try {
-    res=await fetch(api+path,{method,headers,body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(12000)});
-  } catch {throw new Error('NETWORK');}
-  let payload;
-  try {payload=await res.json();} catch {
-    if(res.status===429){budgetMessage({error:'QUOTA_STOPPED',resetAt:null,reason:'provider-limit'});throw new Error('QUOTA_STOPPED');}
-    throw new Error('UNAVAILABLE');
+    res=await fetch(api+path,{method,headers,body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'omit',signal:controller.signal});
+    try { payload=await res.json(); } catch { payload=null; }
+  } catch {stopFor(path,body);throw new Error('NETWORK');}
+  finally {clearTimeout(timeout);httpInFlight.delete(controller);}
+  if(!res.ok) {
+    const providerQuota=res.status===402 || res.status===429 && !['RATE_LIMIT','CHAT_TOO_FAST'].includes(payload?.error);
+    if(providerQuota && !isQuotaError(payload?.error)){
+      const delay=res.headers.get('Retry-After');
+      const resetAt=delay && (/^\d+$/.test(delay)?Date.now()+Number(delay)*1000:Date.parse(delay));
+      payload={error:'QUOTA_STOPPED',resetAt:Number.isFinite(resetAt)?resetAt:null,reason:'provider-limit'};
+    }
+    if(isQuotaError(payload?.error)){budgetMessage(payload);throw quotaError(payload);}
+    throw new Error(payload?.error||'UNAVAILABLE');
   }
-  if(!res.ok){budgetMessage(payload);throw new Error(payload.error||'UNAVAILABLE');}
+  if(!payload) throw new Error('UNAVAILABLE');
+  observeStage(payload);
   return payload;
 }
 async function enter(e) {
@@ -217,19 +269,23 @@ function closeMedia() {
   const room=byId('room-root');
   if(room)clearRoomMedia(room);
 }
-window.addEventListener('pagehide',()=>{closeMedia();roomChannel?.close();});
-window.addEventListener('pageshow',e=>{if(e.persisted&&session&&!session.local)startChannel(session);});
+window.addEventListener('pagehide',()=>{if(paused())syncBudget();closeMedia();roomChannel?.close();roomChannel=null;});
+window.addEventListener('pageshow',e=>{if(e.persisted){syncBudget();if(session&&!session.local&&!paused()&&!roomChannel)startChannel(session);}});
 function startChannel(seat) {
-  roomChannel?.close();if(paused())return;
-  roomChannel=openRoomChannel(api,seat,data=>{if(session===seat)accept(data);},rev=>{
+  roomChannel?.close();roomChannel=null;if(paused())return;
+  roomChannel=openRoomChannel(api,seat,data=>{if(session===seat){observeStage(data);accept(data);}},rev=>{
     if(session!==seat||rev<=revision)return;
     desiredRevision=Math.max(desiredRevision,rev);
     if(refreshOwner!==seat){clearTimeout(pollTimer);pollTimer=setTimeout(refresh,50);}
-  },budgetMessage);
+  },(msg,op)=>{
+    if(session!==seat)return;
+    if((op==='open'||op==='state')&&['ACCESS','ROOM_NOT_FOUND'].includes(msg.error)){detach(true);toast(t('noSeat'));return;}
+    budgetMessage(msg);
+  },op=>session===seat&&!budget.forPath('/api/rooms/'+seat.code+'/'+(op==='voice'?'voice':'state')));
 }
 function resume(seat,data) {
   if(session && session!==seat)closeMedia();
-  roomChannel?.close();roomChannel=null;desiredRevision=-1;
+  roomChannel?.close();roomChannel=null;reopenAfterBudget=null;desiredRevision=-1;
   session=seat;view=null;revision=-1;delay=0;showingOffline=false;
   if(!seat.local)startChannel(seat);
   if(!seat.local){store.set('active',seat.code);store.remove('reserve');}
@@ -256,6 +312,7 @@ function paintRoom() {
 }
 function accept(data) {
   if(!session||data.code!==session.code||data.playerId!==session.playerId||data.revision<revision||!data.state)return;
+  if(paused()){syncBudget();return;}
   const needsHeader = !view || view.code!==data.state.code;
   revision=data.revision;view=data.state;
   if(needsHeader)header();
@@ -268,13 +325,15 @@ function schedule() {
 }
 async function refresh() {
   clearTimeout(pollTimer);
-  const active=session;if(!active||refreshOwner===active||paused())return;
+  if(paused()){syncBudget();return;}
+  const active=session;if(!active||refreshOwner===active)return;
   refreshOwner=active;
   try {
     const data=await request('/api/rooms/'+active.code+'/state',{token:active.token});
     if(session!==active)return;
     if(showingOffline)toast(t('backOnline'));
     delay=0;showingOffline=false;accept(data);
+    if(reopenAfterBudget===active){reopenAfterBudget=null;if(!paused())startChannel(active);}
   } catch(e) {
     if(session!==active)return;
     if(['ACCESS','ROOM_NOT_FOUND'].includes(e.message)){detach(true);toast(t('noSeat'));return;}
@@ -283,7 +342,7 @@ async function refresh() {
   } finally {if(refreshOwner===active)refreshOwner=null;if(session===active)schedule();}
 }
 function detach(forgetSeat) {
-  closeMedia();roomChannel?.close();roomChannel=null;desiredRevision=-1;
+  closeMedia();roomChannel?.close();roomChannel=null;reopenAfterBudget=null;desiredRevision=-1;
   if(session?.local)closePractice();
   else if(session) {
     if(forgetSeat){store.remove(seatKey(session.code));if(store.get('reserve')===session.code)store.remove('reserve');}
@@ -311,11 +370,11 @@ async function send(type,fields) {
 }
 async function act(type,fields={}) {
   try{return await send(type,fields);}
-  catch(e){toast(t(e.message));await refresh();throw e;}
+  catch(e){toast(t(e.message));if(!isQuotaError(e.message))await refresh();throw e;}
 }
 async function leave() {
   try {const data=await send('leave',{});detach(!data.state);}
-  catch(e){toast(t(e.message));await refresh();}
+  catch(e){toast(t(e.message));if(!isQuotaError(e.message))await refresh();}
 }
 function navigate(key) {
   if(key==='guide')guide();
@@ -340,8 +399,8 @@ dialog.addEventListener('close',()=>{formMode=null;formBusy=false;formError='';}
 document.addEventListener('keydown',e=>{if(e.key==='Escape')setMenu(false)});
 window.addEventListener('avalon:language',e=>setLanguage(e.detail));
 document.addEventListener('fullscreenchange',header);
-document.addEventListener('visibilitychange',()=>{if(session)refresh()});
-window.addEventListener('storage',e=>{if(!e.key?.startsWith('avalon.quota.'))return;paintBudget();if(session&&!session.local){if(paused()){clearTimeout(pollTimer);roomChannel?.close();roomChannel=null;closeMedia();showRestore();}else if(!roomChannel){startChannel(session);refresh();}}});
+document.addEventListener('visibilitychange',()=>{syncBudget();if(session&&!paused())refresh()});
+window.addEventListener('storage',e=>{if(e.key===null||e.key==='avalon.'+budget.key)syncBudget();});
 window.addEventListener('online',()=>{if(session)refresh()});
 header();
 const restore=savedSeat(inviteAtLoad||store.get('active'));

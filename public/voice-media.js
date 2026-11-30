@@ -8,7 +8,7 @@ export function routeRemoteAudio(peer, volume, context) {
   let route = 'muted';
   if (volume > 0) {
     let adjustable = volume === 1;
-    try { audio.volume = volume; adjustable = Math.abs(audio.volume - volume) < .01; } catch { /* OS controls volume */ }
+    try { audio.volume = volume; adjustable = volume === 1 || Math.abs(audio.volume - volume) < .01; } catch { /* OS controls volume */ }
     if (!peer.nativeBlocked && adjustable) {
       audio.muted = false;
       route = 'native';
@@ -73,4 +73,24 @@ export function hasRelay(servers) {
 }
 export function directIceServers(servers) {
   return servers.map(server => ({urls:[server.urls].flat().filter(url => /^stuns?:/i.test(url))})).filter(server => server.urls.length);
+}
+
+// A short local WAV lets the speaker check exercise the same native player as
+// calls, including when the device has suspended Web Audio.
+export function speakerCheckSound() {
+  const rate=12000, noteSamples=2160, notes=[392,493.88,587.33];
+  const wav=new ArrayBuffer(44+notes.length*noteSamples*2), data=new DataView(wav);
+  const text=(offset,s)=>{for(let i=0;i<s.length;i++)data.setUint8(offset+i,s.charCodeAt(i));};
+  text(0,'RIFF');data.setUint32(4,wav.byteLength-8,true);text(8,'WAVE');text(12,'fmt ');
+  data.setUint32(16,16,true);data.setUint16(20,1,true);data.setUint16(22,1,true);
+  data.setUint32(24,rate,true);data.setUint32(28,rate*2,true);data.setUint16(32,2,true);
+  data.setUint16(34,16,true);text(36,'data');data.setUint32(40,wav.byteLength-44,true);
+  for(const [index,hz] of notes.entries()){
+    for(let n=0;n<noteSamples;n++){
+      const time=n/rate, envelope=Math.min(1,time/.008)*Math.exp(-23*time)*Math.min(1,(noteSamples-1-n)/80);
+      const sample=Math.round(3400*envelope*Math.sin(2*Math.PI*hz*time));
+      data.setInt16(44+2*(index*noteSamples+n),sample,true);
+    }
+  }
+  return wav;
 }

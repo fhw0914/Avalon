@@ -91,13 +91,27 @@ async function peersAndEnrollment(db, env, code, id, body, now, players) {
       : await db.prepare('UPDATE avalon_voice_members SET seen=? WHERE room=? AND player=? AND client=? AND epoch=?')
         .bind(now,code,id,body.clientId,body.epoch).run();
     if (!inserted.meta.changes) fail('ACCESS');
-    const clean=async()=>{
-      await db.prepare('DELETE FROM avalon_voice_members WHERE rowid IN '+
-        '(SELECT rowid FROM avalon_voice_members WHERE seen<=? LIMIT 16)').bind(now-600_000).run();
-      await db.prepare('DELETE FROM avalon_voice_signals WHERE id IN '+
-        '(SELECT id FROM avalon_voice_signals WHERE expires<=? LIMIT 48)').bind(now).run();
+    const sweep=async reserve=>{
+      const cutoff=now-600_000;
+      // Both EXISTS stop on the first expiry-index entry. An idle voice
+      // heartbeat has already reserved these two lookups and performs no sweep.
+      const due=await db.prepare(`SELECT
+        EXISTS(SELECT 1 FROM avalon_voice_members WHERE seen<=?) AS members,
+        EXISTS(SELECT 1 FROM avalon_voice_signals WHERE expires<=?) AS signals`).bind(cutoff,now).first();
+      if(!due.members&&!due.signals)return;
+      const {members,signals}=await reserve({scanMembers:!!due.members,scanSignals:!!due.signals},async()=>({
+        members:due.members?(await db.prepare('SELECT rowid AS id FROM avalon_voice_members WHERE seen<=? LIMIT 16').bind(cutoff).all()).results:[],
+        signals:due.signals?(await db.prepare('SELECT id FROM avalon_voice_signals WHERE expires<=? LIMIT 48').bind(now).all()).results:[],
+      }));
+      if(!members.length&&!signals.length)return;
+      await reserve({members:members.length,signals:signals.length},async()=>{
+        if(members.length)await db.prepare('DELETE FROM avalon_voice_members WHERE rowid IN (SELECT value FROM json_each(?)) AND seen<=?')
+          .bind(JSON.stringify(members.map(m=>m.id)),cutoff).run();
+        if(signals.length)await db.prepare('DELETE FROM avalon_voice_signals WHERE id IN (SELECT value FROM json_each(?)) AND expires<=?')
+          .bind(JSON.stringify(signals.map(m=>m.id)),now).run();
+      });
     };
-    if(env.maintainVoice)await env.maintainVoice(clean);else await clean();
+    if(env.maintainVoice)await env.maintainVoice(sweep);else await sweep((_cost,perform)=>perform());
   }
   return roster.filter(m => m.player !== id && m.epoch === body.epoch && m.seen > now-LEASE);
 }
@@ -119,7 +133,12 @@ async function deliver(db, code, id, body, items, now) {
     code,body.epoch,now-LEASE,code,body.epoch,id,body.clientId,code,body.epoch,id,body.clientId,now).run();
 }
 
-async function inbox(db, code, body, id, peers, now) {
+async function inbox(db, env, code, body, id, peers, now) {
+  // When there is nothing to deliver, this index probe reads at most one row.
+  // Charge the complete page envelope only if a message actually exists.
+  const args=[code,body.epoch,id,body.clientId,body.after??0];
+  const pending=await db.prepare('SELECT id FROM avalon_voice_signals WHERE room=? AND epoch=? AND target=? AND target_client=? AND id>? LIMIT 1').bind(...args).first();
+  if(!pending)return {cursor:body.after??0,messages:[]};
   // First bound the indexed page, then check enrollment, freshness, and source.
   // Otherwise old epochs/instances can cause unbounded scans at small LIMITs.
   const q=`SELECT s.id,s.source,s.source_client,s.kind,s.data,s.nonce,s.expires,
@@ -129,8 +148,8 @@ async function inbox(db, code, body, id, peers, now) {
       WHERE room=? AND epoch=? AND target=? AND target_client=? AND id>? ORDER BY id LIMIT 48) AS s
     WHERE EXISTS(SELECT 1 FROM avalon_voice_members WHERE room=? AND player=? AND epoch=? AND client=?)
     ORDER BY s.id`;
-  const rows=(await db.prepare(q).bind(code,body.epoch,now-LEASE,code,body.epoch,id,body.clientId,body.after??0,
-    code,id,body.epoch,body.clientId).all()).results;
+  const read=()=>db.prepare(q).bind(code,body.epoch,now-LEASE,...args,code,id,body.epoch,body.clientId).all();
+  const rows=(env.readInbox?await env.readInbox(read):await read()).results;
   const ready=new Map(peers.map(p=>[p.id,p.clientId]));
   return {cursor:rows.at(-1)?.id??(body.after??0),messages:rows.filter(s=>s.fresh&&s.expires>now&&ready.get(s.source)===s.source_client)
     .map(s=>({id:s.id,from:s.source,fromClient:s.source_client,key:s.nonce,kind:s.kind,data:JSON.parse(s.data)}))};
@@ -168,7 +187,7 @@ export async function handleVoice(db, env, code, key, body) {
   const peers = roster.filter(m => eligibleVoicePeer(room,id,m.player,voice,now))
     .map(m => ({id:m.player,clientId:m.client}));
   await deliver(db,code,id,body,outgoing,now);
-  const {cursor,messages} = await inbox(db,code,body,id,peers,now);
+  const {cursor,messages} = await inbox(db,env,code,body,id,peers,now);
 
   // Concurrent kicks, changing room options and phase transitions revoke access even
   // while a poll is in flight. Re-read only the revision unless it actually changed.

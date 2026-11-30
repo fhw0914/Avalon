@@ -104,6 +104,13 @@ test('held storage reservations span rooms and UTC resets, then settle once agai
   model.size=999_999;
   await denied(()=>reserve('state',{storageBytes:2},next),'QUOTA_STOPPED');
   assert.ok(await reserve('state',{},next));
+  // Storage has no daily reset. Verified compaction on the primary, however,
+  // should reopen admissions after the short negative cache expires.
+  model.size=95_000;
+  const reopened=await reserve('create',{storageBytes:200_000},next+16_000);
+  assert.equal(reopened.stage,'normal');
+  await finishQuota(db,reopened);
+  assert.equal((await row()).storage_floor,95_000);
 });
 test('new or missing provider size fails safely before the first business write',async t=>{
   const {model,reserve,row}=setup(t,{storageBytes:1_000_000});

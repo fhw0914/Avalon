@@ -457,14 +457,14 @@ async def denied_game(browser,url):
     print('PASS microphone denial preserves chat and readiness',flush=True)
 
 
-def write_tone(path,frequency):
+def write_tone(path,frequency,level=1.0):
     rate=48000
     samples=bytearray()
     for i in range(rate*2):
         t=i/rate
         envelope=.23+.62*(.5-.5*math.cos(2*math.pi*3*t))
         sample=.65*math.sin(2*math.pi*frequency*t) + .08*math.sin(4*math.pi*frequency*t)
-        samples.extend(struct.pack('<h',round(envelope*sample*32767)))
+        samples.extend(struct.pack('<h',round(envelope*sample*32767*level)))
     with wave.open(str(path),'wb') as wav:
         wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(rate);wav.writeframes(samples)
 

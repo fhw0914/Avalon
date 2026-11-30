@@ -241,6 +241,42 @@ test('maximum 36-signal batch and concurrent game writes stay inside D1 free inv
   assert.equal(remaining.count,0);
 });
 
+test('quiet voice rooms reserve no sweep writes; expired rows reserve their own indexes and renewed members survive races',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,10,30,12)});
+  const l=lab(t),[host,peer]=await l.room(5);
+  const maintenance=[];
+  let revive=false;
+  l.env.DB={...l.db,prepare(sql){return {bind(...args){
+    const st=l.db.prepare(sql).bind(...args);
+    return {...st,async all(){
+      if(args[12]==='maintenance')maintenance.push(args[3]); // projected writes, including the ledger row
+      return st.all();
+    },async run(){
+      if(revive&&sql.includes('DELETE FROM avalon_voice_members WHERE rowid IN (SELECT value FROM json_each')){
+        revive=false;
+        await l.db.prepare('UPDATE avalon_voice_members SET seen=? WHERE room=? AND player=?').bind(Date.now(),host.code,peer.playerId).run();
+      }
+      return st.run();
+    }};
+  }};}};
+  assert.equal((await l.voice(host,{},true)).status,200);
+  assert.equal((await l.voice(peer,{},true)).status,200);
+  assert.deepEqual(maintenance,[]);
+  await l.voice(peer,{signals:[signal(host)]});
+  await l.db.prepare('UPDATE avalon_voice_signals SET expires=0 WHERE room=?').bind(host.code).run();
+  await l.db.prepare('UPDATE avalon_voice_members SET seen=0 WHERE room=? AND player=?').bind(host.code,peer.playerId).run();
+  t.mock.timers.tick(46_000);
+  revive=true;
+  assert.equal((await l.voice(host)).status,200);
+  assert.deepEqual(maintenance,[1,9]); // one scan; one row + two member indexes, one row + four signal indexes
+  assert.equal(revive,false);
+  assert.equal((await l.db.prepare('SELECT COUNT(*) AS n FROM avalon_voice_signals WHERE room=?').bind(host.code).first()).n,0);
+  assert.equal((await l.db.prepare('SELECT seen FROM avalon_voice_members WHERE room=? AND player=?').bind(host.code,peer.playerId).first()).seen,Date.now());
+  maintenance.length=0;t.mock.timers.tick(46_000);
+  assert.equal((await l.voice(host)).status,200);
+  assert.deepEqual(maintenance,[]);
+});
+
 test('every room stage enforces V4.1 sender and receiver admission, including old settings and revocation on handoff',async t=>{
   const l=lab(t),seats=await l.room(5);
   const [leader,speaker,listener,oberon,assassin]=seats;

@@ -1,4 +1,4 @@
-import {assertFreeHosting, primaryDB, guarded, measuredPayload, accountStatic, authorizeOwner, ownerResources} from './resource-access.mjs';
+import {assertFreeHosting, primaryDB, guarded, sizeRoom, MAX_ROOM_BYTES, accountStatic, authorizeOwner, ownerResources} from './resource-access.mjs';
 import { attachRoomChannel, roomChanged } from './room-channel.mjs';
 import { handleVoice } from './voice.mjs';
 import {advanceBots} from './bots.mjs';
@@ -175,7 +175,7 @@ async function create(db, request, body) {
     const sessions = { [seat.key]: { id: seat.id, recent: [] } };
     const result = await db.prepare(
       'INSERT INTO avalon_rooms(code,payload,updated_at) SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM avalon_rooms WHERE code=?) ON CONFLICT(code) DO NOTHING'
-    ).bind(code, measuredPayload({ room, sessions }), now,code).run();
+    ).bind(code, sizeRoom({ room, sessions }).text, now,code).run();
     if (result.meta.changes) return { ...visible(room, seat.id, 1, now), token: seat.token };
   }
   fail('BUSY');
@@ -198,7 +198,7 @@ async function roomOperation(db, env, request, code, op, body) {
   const maxAttempts=op==='state'?6:MAX_ATTEMPTS;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const now = Date.now();
-    const row = await db.prepare('SELECT payload,revision FROM avalon_rooms WHERE code=? AND updated_at>=?')
+    const row = await db.prepare('SELECT payload,revision,updated_at FROM avalon_rooms WHERE code=? AND updated_at>=?')
       .bind(code, now - ROOM_TTL).first();
     if (!row) fail('ROOM_NOT_FOUND');
     const { room, sessions } = JSON.parse(row.payload);
@@ -232,11 +232,17 @@ async function roomOperation(db, env, request, code, op, body) {
       }
     }
     const nextRevision = row.revision + 1;
+    const payload=sizeRoom({room,sessions},row.payload);
+    // The first reservation covers normal action writes. Reopening an old
+    // room needs a bounded slot check, and large historic payloads need more
+    // physical headroom. Acquire those before attempting the conditional write.
+    const reactivate=room.players.length!==0 && now-row.updated_at>120_000;
+    const growth=op==='state'?2*payload.bytes+32768:Math.max(0,2*(payload.bytes-MAX_ROOM_BYTES));
     const commit = () => db.prepare('UPDATE avalon_rooms SET payload=?,revision=?,updated_at=? WHERE code=? AND revision=?')
-      .bind(measuredPayload({room,sessions}), nextRevision, room.players.length ? now : 0, code, row.revision).run();
+      .bind(payload.text, nextRevision, room.players.length ? now : 0, code, row.revision).run();
     // Use a tombstone on the last exit. Indexed TTL pruning later clears it
     // without an unbounded cascade through a busy room's old voice signals.
-    const result = op==='state' ? await guarded(db,env,'persist',null,0,commit) : await commit();
+    const result=op==='state'||reactivate||growth ? await guarded(db,env,'persist',{growth,reactivate},0,commit) : await commit();
     if (result.meta.changes) {
       if (notifyPeers) roomChanged(code,nextRevision,room.players);
       const view = visible(room, id, nextRevision, now);
@@ -251,12 +257,14 @@ async function roomOperation(db, env, request, code, op, body) {
 const maintenanceAt = new WeakMap();
 function media(db,env,code,key,body,workerRequests) {
   return guarded(db,env,'voice',body,workerRequests,policy=>handleVoice(db,{...env,
+    readInbox:read=>guarded(db,env,'voice-inbox',null,0,read),
     TURN_COST_MODE:policy.pauseRelay||policy.disableOptional?'off':env.TURN_COST_MODE,
-    async maintainVoice(clean) {
+    async maintainVoice(sweep) {
       const now=Date.now();
       if((maintenanceAt.get(env.DB)??0)>now)return;
       maintenanceAt.set(env.DB,now+45_000);
-      await guarded(db,env,'maintenance',null,0,clean);
+      try{await sweep((cost,perform)=>guarded(db,env,'maintenance',cost,0,perform));}
+      catch(error){if(!error.code?.startsWith('QUOTA_'))throw error;}
     }},code,key,body),true);
 }
 
@@ -321,8 +329,10 @@ export async function handleApi(request, env) {
     return json(output, headers, op === 'create' ? 201 : 200);
   } catch (error) {
     if(!metered)await accountStatic(env);
-    const trigger=String(error?.message).includes('QUOTA_ROOMS');
-    const code=trigger?'QUOTA_ROOMS':Object.hasOwn(errorStatuses,error?.code)?error.code:'UNAVAILABLE';
+    const message=String(error?.message);
+    const providerLimit=/exceeded.*(?:free tier|daily row|storage limit)|database or disk is full/i.test(message);
+    const code=message.includes('QUOTA_ROOMS')?'QUOTA_ROOMS':providerLimit?'QUOTA_STOPPED':
+      Object.hasOwn(errorStatuses,error?.code)?error.code:'UNAVAILABLE';
     const quota=code.startsWith('QUOTA_');
     return json(quota?{error:code,resetAt:error.resetAt??null,reason:error.reason??code}:{error:code},
       headers,errorStatuses[code]);

@@ -146,8 +146,14 @@ test('reveal shows all named team ballots together and only anonymous quest tota
   assert.ok(ballot.includes('4</b>'));assert.ok(ballot.includes('Team approved'));
   assert.equal(resultRecord(s,'vote',0).yes,4);
   advanceClock(r,time+8000);assert.equal(r.phase,'mission');
+  for(const id of ids){
+    const table=numberedTable(state(r,id));
+    assert.deepEqual(attr(table,'data-team-state'),['final']);
+    assert.deepEqual(attr(table,'data-team-seat'),['1','2']);
+  }
   for(const id of team)act(r,id,'mission',{success:true});
   const next=state(r,l),result=roundResult(next,next.v.reveal,true);
+  assert.deepEqual(attr(numberedTable(next),'data-team-seat'),['1','2']);
   assert.ok(result.includes('Quest succeeded'));assert.ok(result.includes(next.t('anonymousOnly')));
   assert.equal(attr(result,'data-vote-seat').length,0);
   assert.ok(!result.includes('individualCards'));assert.equal(resultRecord(next,'mission',0).successCount,2);

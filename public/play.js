@@ -608,7 +608,7 @@ async function handle(s,k){
  case 'playSuccess':case 'playFail':return act(s,'mission',{success:k==='playSuccess'});
  case 'inspect':return act(s,'inspect',{target:s.target},()=>{s.target='';s.modal='role'});
  case 'strike':if(!s.target)return;s.modal='strike';break;
- case 'doStrike':return act(s,'assassinate',{target:s.target},()=>{s.modal=null;s.target=''});
+ case 'doStrike':return act(s,'assassinate',{target:s.target},()=>{s.target='';if(s.modal==='strike')s.modal=null});
  case 'return':case 'rematch':return act(s,'rematch',{},()=>{s.modal=null;s.tab='overview'});
  default:return;
  }

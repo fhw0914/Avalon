@@ -7,7 +7,7 @@ import time
 
 RATE=16000
 BLOCK=3200
-FREQUENCIES=(360,495,630,765)
+FREQUENCIES=(360,495,685,965)
 WINDOW=[.5-.5*math.cos(2*math.pi*i/(BLOCK-1)) for i in range(BLOCK)]
 FILTERS=[([w*math.cos(2*math.pi*f*i/RATE) for i,w in enumerate(WINDOW)],
           [w*math.sin(2*math.pi*f*i/RATE) for i,w in enumerate(WINDOW)]) for f in FREQUENCIES]
@@ -69,7 +69,12 @@ async def expect_playback(monitors, senders, label, muted=(),seconds=45):
             last[mon.index]=[round(v,5) for v in levels]
             # Frequencies at the local microphone must never be present on its
             # own speaker output. A muted renderer must drop all remote sources.
-            if any((amp>.0015) != (j in expected) for j,amp in enumerate(levels)):
+            # Three simultaneously mixed tones can have small codec products.
+            # Keep the forbidden floor at least 28 dB below real, allowed signals
+            # and require clear, repeated wanted output at each exact frequency.
+            permitted=max((levels[j] for j in expected),default=0)
+            if any(levels[j]<.012 for j in expected) or any(
+                levels[j]>max(.0015,permitted*.035) for j in range(len(levels)) if j not in expected):
                 success=False
         if success:
             print(f'OS PLAYBACK {label}: listener→amplitude at {FREQUENCIES} Hz: {last}',flush=True)

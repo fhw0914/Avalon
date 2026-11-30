@@ -2,7 +2,7 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>Avalon · 网站管理</title><link rel="icon" href="./crest.svg"><link rel="stylesheet" href="./admin.css"><script src="./config.js"></script><script type="module" src="./admin.js"></script></head>
 <body><header><div><a class="brand" href="./"><img src="./crest.svg" alt="">AVALON</a><button id="language" type="button">English</button></div></header>
 <article><h1 data-label="title"></h1><form id="owner-login"><label for="owner-token" data-label="key"></label><input id="owner-token" type="password" required maxlength="512" autocomplete="off" spellcheck="false"><button type="submit" data-label="signIn"></button></form><p id="feedback" role="status"></p>
-<main id="quota-dashboard" hidden><div class="heading"><h2 data-label="overview"></h2><div><button id="refresh-usage" data-label="refresh"></button> <button id="logout" data-label="logout"></button></div></div>
+<main id="quota-dashboard" hidden><div class="heading"><h2 data-label="overview"></h2><div><button id="watch-usage" type="button" aria-pressed="false"></button> <button id="refresh-usage" data-label="refresh"></button> <button id="logout" data-label="logout"></button></div></div>
 <div id="stage" data-quota-stage=""></div><p id="mode"></p><div id="activity"></div>
 <h2 data-label="limits"></h2><p data-label="limitsNote"></p><div class="scroll"><table><thead><tr id="columns"></tr></thead><tbody id="usage"></tbody></table></div>
 <h2 data-label="controls"></h2><form id="policy"><div class="checks">
@@ -11,4 +11,4 @@
 <label><input type="checkbox" id="pause-relay"><span data-label="pauseRelay"></span></label>
 <label><input type="checkbox" id="disable-optional"><span data-label="disableOptional"></span></label></div>
 <div id="numbers"></div><button id="save-policy" type="submit" data-label="save"></button></form>
-<h2 data-label="external"></h2><p id="risks"></p><p data-label="externalNote"></p><a href="https://github.com/fhw0914/Avalon/actions" data-label="actions"></a></main></article></body></html>
+<h2 data-label="external"></h2><p id="risks"></p><p data-label="externalNote"></p><button id="repo-usage" type="button" data-label="repoRefresh"></button><p id="repo-result" role="status"></p><a href="https://github.com/fhw0914/Avalon/actions" data-label="actions"></a></main></article></body></html>

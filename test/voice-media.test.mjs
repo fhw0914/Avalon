@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {audioStats,candidateMessage,directIceServers,hasRelay,matchesIceDescription,routeRemoteAudio} from '../public/voice-media.js';
+import {audioStats,candidateMessage,directIceServers,hasRelay,matchesIceDescription,routeRemoteAudio,speakerCheckSound} from '../public/voice-media.js';
 
 function output() {
   const audio={dataset:{},muted:true,volume:1};
@@ -25,7 +25,7 @@ test('blocked native play uses one running fallback, and revocation mutes every 
   assert.equal(routeRemoteAudio(peer,0,ctx),'muted');assert.equal(peer.audio.muted,true);assert.equal(peer.graph.gain.gain.value,0);
 });
 test('when native platform volume is read-only, fractional gain uses a running graph or reports blocked',()=>{
-  const {peer,ctx}=output();Object.defineProperty(peer.audio,'volume',{get:()=>1,set(){}});
+  const {peer,ctx}=output();Object.defineProperty(peer.audio,'volume',{get:()=>.8,set(){}});
   assert.equal(routeRemoteAudio(peer,.35,ctx),'webaudio');assert.equal(peer.graph.gain.gain.value,.35);
   ctx.state='interrupted';assert.equal(routeRemoteAudio(peer,.35,ctx),'blocked');assert.equal(peer.graph.gain.gain.value,0);
   assert.equal(routeRemoteAudio(peer,1,ctx),'native');
@@ -49,4 +49,16 @@ test('on-device aggregate diagnostics contain codec, candidate types, decoding s
 test('revoking relay strips all TURN URLs and credentials but retains the direct STUN routes',()=>{
   const servers=[{urls:['stun:example.test','turn:example.test'],username:'secret'},{urls:'turns:other.test',credential:'secret'}];
   assert.equal(hasRelay(servers),true);assert.deepEqual(directIceServers(servers),[{urls:['stun:example.test']}]);assert.equal(hasRelay(directIceServers(servers)),false);
+});
+
+test('speaker check provides a local mono PCM WAV for native output without an AudioContext',()=>{
+  const wave=speakerCheckSound(),view=new DataView(wave),bytes=Buffer.from(wave);
+  assert.equal(bytes.toString('ascii',0,4),'RIFF');assert.equal(bytes.toString('ascii',8,12),'WAVE');
+  assert.equal(view.getUint16(22,true),1);assert.equal(view.getUint32(24,true),12000);
+  const frames=(wave.byteLength-44)/2;assert.equal(frames/12000,.54);
+  for(let note=0;note<3;note++){
+    let energy=0;
+    for(let n=0;n<frames/3;n++)energy+=view.getInt16(44+2*(note*frames/3+n),true)**2;
+    assert.ok(energy>10000000);
+  }
 });

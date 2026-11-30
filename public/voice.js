@@ -1,5 +1,5 @@
 import {canListen as fresh, speakerAllowed, transceiverDirection, channelLabel} from './voice-policy.js';
-import {routeRemoteAudio,candidateMessage,matchesIceDescription,audioStats,hasRelay,directIceServers} from './voice-media.js';
+import {routeRemoteAudio,candidateMessage,matchesIceDescription,audioStats,hasRelay,directIceServers,speakerCheckSound} from './voice-media.js';
 // The authenticated signaling service decides who may share a connection. Audio
 // travels directly through WebRTC (or a configured relay), never via room chat.
 const strings = {
@@ -19,6 +19,7 @@ const strings = {
   autoResume: ['轮到我时自动恢复开麦','Automatically resume my mic'],
   resumeHelp: ['仅在我开过麦且房间允许时恢复，包括重新连接、私聊或公开复盘。手动关麦始终优先。','After I enable my mic, reopen it in permitted turns, after reconnecting, or in private and public debrief channels. Muting it keeps it off.'],
   cancelMic: ['取消待开麦','Keep mic off'], cancelRequest:['取消开麦请求','Cancel mic request'], speakerTest: ['测试扬声器','Test speakers'], testPlaying: ['正在播放测试音','Playing test sound'],
+  testBlocked:['扬声器测试未能播放。请查看本机的音频输出和浏览器播放权限，再点一次测试。','Speaker test could not play. Check your audio output and browser playback permission, then try again.'],
   diagnostics:['连接诊断','Connection diagnostics'], refreshDiagnostics:['更新诊断','Refresh diagnostics'],
   diagHelp:['仅在此设备显示。RTP 包反映网络收发，采样反映接收端处理。播放器状态不能测量实际扬声器音量。','Shown only on this device. Packets describe network traffic, samples describe received audio, and player status cannot measure physical speaker volume.'],
   diagNoPeers:['暂无已获准的语音连接。','No authorized peer connection yet.'], transport:['连接','Connection'], path:['路径','Path'], packets:['RTP 包（发 / 收）','RTP packets (sent / received)'], samples:['接收采样','Received samples'], codec:['编码（发 / 收）','Codec (out / in)'], renderer:['本机输出','Local output'],
@@ -119,7 +120,7 @@ class VoiceRoom {
     this.iceServers=[];this.lastSync=0;this.needJoin=true;this.permission='unknown';
     this.joined=false;this.testing=false;this.busyMic=false;this.micSeq=0;
     this.autoResume=false;this.micIntent=false;this.micGranted=false;this.pendingEpoch='';
-    this.autoAttempt='';this.autoChecking='';this.handoffEpoch='';this.toneNodes=[];
+    this.autoAttempt='';this.autoChecking='';this.handoffEpoch='';this.checkTone=null;
     this.preferenceKey='avalon.voice.'+code+'.'+me;
     this.tick=setInterval(()=>this.heartbeat(),180);
     this.offDevices=()=>this.scanDevices();
@@ -300,20 +301,36 @@ class VoiceRoom {
     this.paint();
   }
   stopTestTone(){
-    for(const node of this.toneNodes){try{node.stop?.();}catch{}closeNode(node);}
-    this.toneNodes=[];clearTimeout(this.toneTimer);
+    const test=this.checkTone;this.checkTone=null;if(!test)return;
+    clearTimeout(test.timer);test.audio.onended=null;test.audio.pause();test.audio.removeAttribute('src');test.audio.load();test.audio.remove();
+    URL.revokeObjectURL(test.url);
+    if(test.source){test.source.onended=null;try{test.source.stop();}catch{}closeNode(test.source);}
   }
   async speakerTest(){
-    await this.unlock();
-    if(current!==this||!this.detail.open||this.speakerMuted||!this.audioContext||this.audioContext.state!=='running')return;
-    this.stopTestTone();const ctx=this.audioContext;
-    [392,493.88,587.33].forEach((hz,i)=>{
-      const source=ctx.createOscillator(),gain=ctx.createGain(),start=ctx.currentTime+i*.19;
-      source.frequency.value=hz;gain.gain.setValueAtTime(0,start);gain.gain.linearRampToValueAtTime(.075,start+.018);
-      gain.gain.exponentialRampToValueAtTime(.001,start+.20);source.connect(gain);gain.connect(ctx.destination);
-      source.start(start);source.stop(start+.21);this.toneNodes.push(source,gain);
-    });
-    this.toneTimer=setTimeout(()=>{this.stopTestTone();this.paint();},720);
+    if(this.checkTone||!this.detail.open||this.speakerMuted)return;
+    const wav=speakerCheckSound(),audio=el('audio'),url=URL.createObjectURL(new Blob([wav],{type:'audio/wav'}));
+    const test=this.checkTone={audio,url};audio.setAttribute('playsinline','');audio.src=url;this.audioBin.append(audio);
+    const finish=(error=false)=>{
+      if(this.checkTone!==test)return;
+      this.stopTestTone();if(error)this.error='testBlocked';this.paint();
+    };
+    if(this.error==='testBlocked')this.error='';
+    audio.onended=()=>finish();test.timer=setTimeout(()=>finish(true),5000);
+    // Begin the native output and AudioContext activation within the same tap.
+    // The fallback starts only after the native output explicitly rejects.
+    const activation=this.unlock();this.paint();
+    try{await audio.play();}
+    catch{
+      await activation;
+      if(this.checkTone!==test)return;
+      if(this.audioContext?.state!=='running'){finish(true);return;}
+      try{
+        const buffer=await this.audioContext.decodeAudioData(wav);
+        if(this.checkTone!==test)return;
+        const source=test.source=this.audioContext.createBufferSource();
+        source.buffer=buffer;source.connect(this.audioContext.destination);source.onended=()=>finish();source.start();
+      }catch{finish(true);}
+    }
   }
   advertiseMute(){
     document.documentElement.dataset.speakerMuted=String(this.speakerMuted);
@@ -787,16 +804,16 @@ class VoiceRoom {
     label(this.exitBtn,t('leave'));this.exitBtn.hidden=!this.joined;
     label(this.playBtn,t('resumed'));this.playBtn.hidden=!this.needsGesture;
     label(this.retryBtn,t('retry'));this.retryBtn.hidden=!failed&&this.error!=='failed';
-    this.status.textContent=!active?t(enabled?'blocked':'disabled'):!this.joined?t('consent'):
+    this.status.textContent=this.quotaBlocked?t('quotaStop'):!active?t(enabled?'blocked':'disabled'):!this.joined?t('consent'):
       this.networkLost?t('network'):!this.lastSync?t('linking'):(!online&&!peers.length?t('waiting'):t(live?'live':this.policy.canSend?'listening':'listenOnly')+' · '+online+'/'+peers.length+' '+t('ready'));
     this.paintTime();
     this.panel.dataset.micState=this.busyMic?'requesting':this.testing?'testing':live?'live':'off';
     this.panel.dataset.micError=this.micError||'';
-    this.panel.dataset.connection=!this.joined?'out':!active?'paused':this.networkLost?'reconnecting':!this.lastSync?'joining':online?'connected':'waiting';
+    this.panel.dataset.connection=this.quotaBlocked?'quota-paused':!this.joined?'out':!active?'paused':this.networkLost?'reconnecting':!this.lastSync?'joining':online?'connected':'waiting';
     this.linkState.hidden=!this.joined||!active;
     const connected=online>0;this.linkState.textContent=connected?'✓':'…';
     this.linkState.title=t(connected?'ready':this.lastSync?'waiting':'linking');this.linkState.setAttribute('aria-label',this.linkState.title);
-    let issue=this.error||(this.networkLost?'network':this.needsMicTap&&can?'tapForMic':this.wasInterrupted&&!this.autoResume?'interruptedMic':'');
+    let issue=(this.quotaBlocked?'quotaStop':this.error)||(this.networkLost?'network':this.needsMicTap&&can?'tapForMic':this.wasInterrupted&&!this.autoResume?'interruptedMic':'');
     if(!supported)issue=window.isSecureContext?'unsupported':'insecure';
     else if(failed&&!issue)issue=hasRelay(this.iceServers)?'failed':'noRelay';
     else if(this.needsGesture&&!issue)issue='playBlocked';
@@ -807,8 +824,8 @@ class VoiceRoom {
     this.retryBtn.disabled=this.context.offline||!!this.quotaBlocked;
     this.detailNotice.hidden=!issue;this.detailNotice.textContent=this.notice.textContent;
     this.consent.textContent=t('consent');this.consent.hidden=this.joined;this.mixHeading.textContent=t('localMixer');
-    label(this.speakerTestBtn,t(this.toneNodes.length?'testPlaying':'speakerTest'));
-    this.speakerTestBtn.disabled=this.speakerMuted||!!this.toneNodes.length||!(window.AudioContext||window.webkitAudioContext);
+    label(this.speakerTestBtn,t(this.checkTone?'testPlaying':'speakerTest'));
+    this.speakerTestBtn.disabled=this.speakerMuted||!!this.checkTone;
     this.inputLabel.textContent=t('device');
     this.permissions.textContent=t('permission')+' · '+t(this.permission);
     const choices=[{id:'',name:t('defaultMic')},...this.devices.filter(d=>d.deviceId&&d.deviceId!=='default')

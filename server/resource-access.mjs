@@ -5,6 +5,9 @@ import {reserveQuota, finishQuota, readQuota, updateQuota, defaultQuota} from '.
 export const LOCAL_DATABASE = Symbol('local SQLite adapter');
 export const SITES_WINDOW_END = Date.UTC(2027, 0, 30);
 export const MAX_ROOM_BYTES = 768 * 1024;
+// D1 limits a complete row to 2,000,000 bytes. Reserve room for the other
+// columns and SQLite serialization when updating unusually large older saves.
+const LEGACY_ROOM_BYTES = 1_999_900;
 const encoder = new TextEncoder();
 const stageNames = {restrict:'restricted', optional:'optional-off', admission:'admission-closed'};
 const verifiedModes = new Set(['local','sites-free-window','verified-free']);
@@ -24,10 +27,13 @@ export function assertFreeHosting(env) {
   if(!env.DB) stop('storage-unavailable');
   return mode;
 }
-export function measuredPayload(value) {
-  const text=JSON.stringify(value);
-  if(encoder.encode(text).length>MAX_ROOM_BYTES) stop('room-storage-limit');
-  return text;
+export function sizeRoom(value,previous) {
+  const text=JSON.stringify(value), bytes=encoder.encode(text).length;
+  if(bytes>MAX_ROOM_BYTES) {
+    const old=previous?encoder.encode(previous).length:0;
+    if(old<=MAX_ROOM_BYTES||bytes>Math.max(old,LEGACY_ROOM_BYTES))stop('room-storage-limit');
+  }
+  return {text,bytes};
 }
 
 // These per-operation envelopes include every business statement, index updates,
@@ -44,17 +50,28 @@ export function resourceCost(op, body, workerRequests=1) {
     case 'action': case 'start':
       readRows=80;writeRows=8;storageBytes=2*MAX_ROOM_BYTES;break;
     case 'state':
-      readRows=80;break;
+      readRows=4;break;
     case 'persist':
-      writeRows=8;readRows=4;storageBytes=2*MAX_ROOM_BYTES;break;
+      // One room row and its old/new updated_at index entries. A failed CAS
+      // changes none; the reserve also covers reading the next retry snapshot.
+      writeRows=3;readRows=body?.reactivate?320:8;
+      storageBytes=body?.growth??(2*MAX_ROOM_BYTES);break;
     case 'voice':
       // Inbox inspects at most 48 indexed destination rows; see voice.mjs.
-      readRows=240+(signals?650+signals*4:0);
-      writeRows=6+signals*5;
+      readRows=56+(signals?1400+signals*5:0);
+      writeRows=3+signals*5;
       storageBytes=32768+Math.min(128*1024,encoder.encode(JSON.stringify(body?.signals??[])).length)*3;
       break;
-    case 'maintenance':
-      readRows=200;writeRows=320;break;
+    case 'voice-inbox':
+      readRows=240;break;
+    case 'maintenance': {
+      // The candidate scans use covering expiry indexes. Deletes can only touch
+      // those row IDs; recheck TTL so a renewed voice enrollment survives.
+      const members=body?.members??0, expiredSignals=body?.signals??0;
+      readRows=4+(body?.scanMembers?32:0)+(body?.scanSignals?96:0)+4*(members+expiredSignals);
+      writeRows=3*members+5*expiredSignals;
+      break;
+    }
   }
   return {workerRequests,readRows,writeRows,storageBytes};
 }
@@ -65,7 +82,7 @@ export async function guarded(db,env,op,body,workerRequests,perform,publicStatus
   assertFreeHosting(env);
   let reserved;
   try { reserved=await reserveQuota(db,env,op,resourceCost(op,body,workerRequests)); }
-  catch(error) { if(error.code)throw error;stop('meter-unavailable'); }
+  catch(error) { if(error.code?.startsWith('QUOTA_'))throw error;stop('meter-unavailable'); }
   try {
     const result=await perform(reserved.policy);
     if(!publicStatus)return result;

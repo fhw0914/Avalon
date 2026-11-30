@@ -1,4 +1,5 @@
 const copy = {
+  quotaWarning:['今日免费额度已接近预警阈值，请留意后续限制。','Free usage has reached the warning threshold. Further usage may trigger restrictions.'],
   quotaAdmin:['网站管理','Site administration'],quotaReset:['预计恢复','Next reset'],quotaManual:['恢复时间由管理员或服务商确认。','Availability will be confirmed by the operator or hosting provider.'],
   quotaWindow:['托管免费期保护已生效，待确认新的免费保障后开放。','Multiplayer can reopen once a new hosting cost guarantee is verified.'],
   quotaRecheck:['重新检查','Check again'],quotaSeatSaved:['已保留这台设备上的座位凭证','Your seat credentials are saved on this device'],

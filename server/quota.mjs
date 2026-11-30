@@ -8,7 +8,7 @@ const thresholds = {warn:70, restrict:85, optional:90, admit:95};
 const defaultPolicy = {pauseCreate:false, pauseOnline:false, pauseRelay:false,
   disableOptional:false, maxRooms:24, thresholds};
 const daily = ['workerRequests','readRows','writeRows'];
-const allowedOps = new Set(['create','join','start','voice','optional','state','action','connect','ingress','static','persist','maintenance','admin']);
+const allowedOps = new Set(['create','join','start','voice','voice-inbox','optional','state','action','connect','ingress','static','persist','maintenance','admin']);
 const denied = new WeakMap();
 const record = x => x !== null && typeof x === 'object' && !Array.isArray(x);
 const resetTime = now => (Math.floor(now / DAY) + 1) * DAY;
@@ -42,7 +42,7 @@ function classify(percent,policy) {
 function snapshot(row,hard,now,measured) {
   const policy=JSON.parse(row.policy);
   const storageKnown=measured!=null||row.storage_floor>0;
-  const size=Math.max(row.storage_floor,measured??0)+row.storage_pending;
+  const size=(measured??row.storage_floor)+row.storage_pending;
   const used={workerRequests:row.worker_requests,readRows:row.read_rows,writeRows:row.write_rows,storageBytes:size};
   const pub=publicLimits(hard);
   const pressure=Math.max(...Object.entries(used).map(([k,v])=>hard[k]?100*v/hard[k]:100));
@@ -57,7 +57,7 @@ function snapshot(row,hard,now,measured) {
 }
 export function defaultQuota(env={},now=Date.now()) {
   let hard;
-  try{hard=limits(env,now);}catch{hard=Object.fromEntries(Object.keys(MAX_ALLOCATIONS).map(k=>[k,0]));}
+  try{hard=limits(env);}catch{hard=Object.fromEntries(Object.keys(MAX_ALLOCATIONS).map(k=>[k,0]));}
   const result=snapshot({day:Math.floor(now/DAY),worker_requests:0,read_rows:0,write_rows:0,storage_floor:0,
     storage_pending:0,policy:JSON.stringify(defaultPolicy)},hard,now);
   return {...result,stage:'stopped',reason:'unverified',resetAt:null,activityAvailable:false,
@@ -76,16 +76,16 @@ WITH old AS MATERIALIZED (
  FROM avalon_quota WHERE id=1
 ), forecast AS MATERIALIZED (
  SELECT old.*, MAX((w+?2)*100.0/MAX(1,?6),(r+?3)*100.0/MAX(1,?7),
-   (z+?4)*100.0/MAX(1,?8),(storage_floor+storage_pending+?5)*100.0/MAX(1,?9)) AS pressure
+   (z+?4)*100.0/MAX(1,?8),(storage_pending+?5)*100.0/MAX(1,?9)) AS pressure
  FROM old
 ), verdict AS MATERIALIZED (
  SELECT forecast.*, CASE
- WHEN w+?2>?10 OR r+?3>?11 OR z+?4>?12 OR (?5>0 AND storage_floor+storage_pending+?5>?9) THEN 'QUOTA_STOPPED'
+ WHEN w+?2>?10 OR r+?3>?11 OR z+?4>?12 OR (?5>0 AND storage_pending+?5>?9) THEN 'QUOTA_STOPPED'
  WHEN ?13 IN ('admin','static','ingress') THEN ''
  WHEN json_extract(policy,'$.pauseOnline') THEN 'QUOTA_STOPPED'
  WHEN ?13 IN ('create','join','start') AND pressure>=json_extract(policy,'$.thresholds.admit') THEN 'QUOTA_ADMISSION'
  WHEN ?13='create' AND (json_extract(policy,'$.pauseCreate') OR pressure>=json_extract(policy,'$.thresholds.restrict')) THEN 'QUOTA_CREATE'
- WHEN ?13 IN ('voice','optional','maintenance') AND (json_extract(policy,'$.disableOptional') OR pressure>=json_extract(policy,'$.thresholds.optional')) THEN 'QUOTA_OPTIONAL'
+ WHEN ?13 IN ('voice','voice-inbox','optional','maintenance') AND (json_extract(policy,'$.disableOptional') OR pressure>=json_extract(policy,'$.thresholds.optional')) THEN 'QUOTA_OPTIONAL'
  ELSE '' END AS refusal FROM forecast
 )
 UPDATE avalon_quota SET day=verdict.current_day,decision=refusal,
@@ -110,7 +110,7 @@ function scopes(db,env) {
 }
 export async function reserveQuota(db,env,operation,costs={},now=Date.now()) {
   if(!allowedOps.has(operation))throw Error('Unknown server quota operation');
-  const hard=limits(env,now),admin=operation==='admin',usable=admin?hard:publicLimits(hard);
+  const hard=limits(env),admin=operation==='admin',usable=admin?hard:publicLimits(hard);
   const w=charge(costs,'workerRequests',1), growth=charge(costs,'storageBytes',0);
   const r=GUARD_READS+charge(costs,'readRows',0)+(growth?4:0);
   const z=1+charge(costs,'writeRows',0)+(growth?1:0);
@@ -132,24 +132,27 @@ export async function reserveQuota(db,env,operation,costs={},now=Date.now()) {
   let code=row?.decision??'QUOTA_STOPPED', reason=row?.decision?'policy-or-budget':'budget';
   const measured=sizeAfter(result);
   const policy=row&&JSON.parse(row.policy);
-  const storageForecast=row?Math.max(row.storage_floor,measured??0)+row.storage_pending+(row.decision?growth:0):0;
+  // The atomic write reserves all in-flight growth. Its own primary response
+  // gives the database's committed size at that exact point, so a compaction
+  // can release capacity without racing any other in-flight writer.
+  const storageForecast=row?(measured??row.storage_floor)+row.storage_pending+(row.decision?growth:0):0;
   if(row && !['admin','static','ingress'].includes(operation)){
     const percent=100*storageForecast/Math.max(1,hard.storageBytes);
     let storageCode;
     if(growth && storageForecast>hard.storageBytes)storageCode='QUOTA_STOPPED';
     else if(['create','join','start'].includes(operation)&&percent>=policy.thresholds.admit)storageCode='QUOTA_ADMISSION';
     else if(operation==='create'&&percent>=policy.thresholds.restrict)storageCode='QUOTA_CREATE';
-    else if(['voice','optional','maintenance'].includes(operation)&&percent>=policy.thresholds.optional)storageCode='QUOTA_OPTIONAL';
+    else if(['voice','voice-inbox','optional','maintenance'].includes(operation)&&percent>=policy.thresholds.optional)storageCode='QUOTA_OPTIONAL';
     if(storageCode && (!code || code===storageCode)){code=storageCode;reason='storage';}
   }
   if(row && !row.decision && growth>0){
-    if(measured===null||Math.max(row.storage_floor,measured)+row.storage_pending>hard.storageBytes){
+    if(measured===null||measured+row.storage_pending>hard.storageBytes){
       code='QUOTA_STOPPED';reason=measured===null?'storage-unverified':'storage';
     }
     if(code){
       // Only the ledger was changed. No business work has started.
-      await db.prepare('UPDATE avalon_quota SET storage_pending=storage_pending-?,storage_floor=MAX(storage_floor,?) WHERE id=1')
-        .bind(growth,measured??0).run();
+      await db.prepare('UPDATE avalon_quota SET storage_pending=storage_pending-?,storage_floor=? WHERE id=1')
+        .bind(growth,measured??row.storage_floor).run();
     }
   }
   if(code){
@@ -179,7 +182,7 @@ export async function finishQuota(db,admission) {
   const sample=await db.prepare('SELECT id FROM avalon_quota WHERE id=1').bind().all();
   const physical=sizeAfter(sample);
   if(physical===null)return;
-  await db.prepare('UPDATE avalon_quota SET storage_floor=MAX(storage_floor,?),storage_pending=storage_pending-? WHERE id=1 AND storage_pending>=?')
+  await db.prepare('UPDATE avalon_quota SET storage_floor=?,storage_pending=storage_pending-? WHERE id=1 AND storage_pending>=?')
     .bind(physical,t.bytes,t.bytes).run();
 }
 

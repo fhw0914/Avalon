@@ -17,7 +17,7 @@ async def device(pw,idx,monitor,folder):
     env={**os.environ,'PULSE_SINK':monitor.sink}
     if idx in (0,2):
         wav=Path(folder)/f'input-{idx}.wav'
-        write_tone(wav,FREQUENCIES[idx])
+        write_tone(wav,FREQUENCIES[idx],.40)
         return await pw.chromium.launch(channel='chromium',headless=False,env=env,
             ignore_default_args=['--mute-audio'],args=[*BROWSER_FLAGS,'--use-fake-ui-for-media-stream',
             '--disable-features=WebRtcHideLocalIpsWithMdns','--use-file-for-fake-audio-capture='+str(wav)])
@@ -69,7 +69,7 @@ async def run(url,mode,directory):
                     browsers.append(await device(pw,i,m,tmp))
                 for i,browser in enumerate(browsers):
                     seats.append(await participant(browser,url,i,seats[0].code if seats else None,phone=i in (1,2),
-                                            probe_mode='native-only' if i in (0,2) else 'cross-engine'))
+                                            probe_mode='native-only' if i in (0,2) else 'output-synthetic',frequency=FREQUENCIES[i]))
                 if mode=='live':
                     try:
                         await asyncio.gather(*(arm(p) for p in seats))
@@ -80,16 +80,19 @@ async def run(url,mode,directory):
                 host=seats[0];group=[*seats,await setup_client(browsers[0],url,4,host.code)]
                 await host.act('settings',settings={'voiceMode':mode,'voiceEnabled':True,
                     'voiceTurnSeconds':0,'revealSeconds':2,'botCount':0})
-                await asyncio.gather(*(arm(p) for p in seats))
+                for p in seats:await arm(p)
                 all_senders=set(range(4))
                 async def heard(senders,label,muted=(),seconds=40):
                     try:
                         await expect_playback(monitors,senders,label,muted,seconds)
                     except AssertionError:
-                        readings=await asyncio.gather(*(p.page.evaluate("""() => ({
-                          audio:[...document.querySelectorAll('audio[data-voice-audio]')].map(a=>({
-                            route:a.dataset.outputRoute, muted:a.muted, paused:a.paused, gain:a.dataset.outputVolume})),
-                          transport:document.querySelector('.voice-panel')?.dataset.connection})""") for p in seats))
+                        await asyncio.gather(*(p.page.evaluate('() => __qaAudio.probe()') for p in seats))
+                        await asyncio.sleep(.6)
+                        readings=[]
+                        for p in seats:
+                            data=await p.page.evaluate('async () => ({paths:await __qaAudio.mediaPaths(),decoded:await __qaAudio.probe()})')
+                            readings.append({other.index:{**data['paths'].get(other.pid,{}),
+                                'decodedToneHz':data['decoded'].get(other.pid)} for other in seats if other!=p})
                         sinks=json.loads(await pactl('-f','json','list','sink-inputs'))
                         outputs=[{'sink':s.get('sink'),'mute':s.get('mute'),'corked':s.get('corked'),
                                   'application':s.get('properties',{}).get('application.name')} for s in sinks]
@@ -97,6 +100,17 @@ async def run(url,mode,directory):
                         print('Output-path diagnostics (no addresses or credentials):',json.dumps(readings),flush=True)
                         raise
                 await heard(all_senders,'lobby: 12 directional speaker paths across two phone and two desktop viewports')
+                if mode=='free':
+                    routes=await seats[0].page.locator('audio[data-voice-audio]').evaluate_all(
+                        "els=>els.map(el=>el.dataset.outputRoute)")
+                    assert routes and all(r=='native' for r in routes),routes
+                    states=await seats[0].page.evaluate('() => __qaAudio.suspendReceiverContexts()')
+                    assert states and all(s=='suspended' for s in states),states
+                    await expect_playback([monitors[0]],all_senders,'native speaker remains audible with renderer metering AudioContext suspended')
+                    # Native sound is already audible. The ordinary unmute
+                    # gesture also resumes optional meters without reopening a mic.
+                    await press(seats[0],'speaker')
+                    await press(seats[0],'speaker')
                 await press(seats[1],'speaker')
                 await heard(all_senders,'phone speaker muted, independent desktops still audible',muted=[1])
                 await press(seats[1],'speaker')

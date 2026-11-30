@@ -18,9 +18,19 @@ INSERT INTO avalon_quota(id,policy) VALUES(1,
 --> statement-breakpoint
 CREATE TRIGGER avalon_room_capacity BEFORE INSERT ON avalon_rooms
 WHEN (SELECT COUNT(*) FROM (
-  SELECT code FROM avalon_rooms WHERE updated_at >= NEW.updated_at - 604800000
+  SELECT code FROM avalon_rooms WHERE updated_at >= NEW.updated_at - 120000
     LIMIT (SELECT json_extract(policy,'$.maxRooms') FROM avalon_quota WHERE id=1)
 )) >= (SELECT json_extract(policy,'$.maxRooms') FROM avalon_quota WHERE id=1)
+BEGIN
+  SELECT RAISE(ABORT,'QUOTA_ROOMS');
+END;
+--> statement-breakpoint
+CREATE TRIGGER avalon_room_reactivation BEFORE UPDATE OF updated_at ON avalon_rooms
+WHEN NEW.updated_at>0 AND NEW.updated_at-OLD.updated_at>120000 AND
+ (SELECT COUNT(*) FROM (
+    SELECT code FROM avalon_rooms WHERE updated_at>=NEW.updated_at-120000
+    LIMIT (SELECT json_extract(policy,'$.maxRooms') FROM avalon_quota WHERE id=1)
+ )) >= (SELECT json_extract(policy,'$.maxRooms') FROM avalon_quota WHERE id=1)
 BEGIN
   SELECT RAISE(ABORT,'QUOTA_ROOMS');
 END;
