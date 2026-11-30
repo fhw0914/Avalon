@@ -15,6 +15,23 @@ const store = {
   set(k,v) { try { localStorage.setItem('avalon.'+k,v); } catch { /* browser may block persistence */ } },
   remove(k) { try { localStorage.removeItem('avalon.'+k); } catch { /* unavailable */ } }
 };
+// Anonymous identity is sent only to the game's API. Keep it independent of nicknames
+// and seat credentials so a plain removal and a room ban behave differently.
+let memoryIdentity;
+function browserIdentity() {
+  const valid=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
+  const saved=store.get('identity');
+  if(valid(saved))return saved;
+  try {
+    const tab=sessionStorage.getItem('avalon.identity');
+    if(valid(tab))memoryIdentity=tab;
+  } catch {}
+  if(!memoryIdentity)memoryIdentity=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
+  store.set('identity',memoryIdentity);
+  try{sessionStorage.setItem('avalon.identity',memoryIdentity);}catch{}
+  return memoryIdentity;
+}
+const seatLost=code=>['ACCESS','REMOVED','ROOM_BANNED','ROOM_NOT_FOUND','ROOM_CLOSED'].includes(code);
 const budget=quotaCache(store,new URL(api||location.origin).host);
 let resetTimer,appliedStop='',lastStage=null,reopenAfterBudget;
 const httpInFlight=new Map();
@@ -100,9 +117,11 @@ function paintBudget(items=budget.read(session?.code)){
 let lang = store.get('language')==='en'?'en':'zh';
 let roomChannel, refreshOwner, desiredRevision=-1;
 let session = null, view = null, revision = -1, pollTimer, delay = 0, showingOffline = false;
+let formInvite=null, arrivalNotice='';
 let formMode = null, formBusy = false, formError = '', toastTimer;
 const t = key => translate(key,lang);
-const inviteAtLoad = new URL(location.href).searchParams.get('room');
+const entryParams=new URL(location.href).searchParams;
+const inviteAtLoad=entryParams.get('room'),inviteGeneration=entryParams.get('generation');
 const seatKey = code => 'seat.'+code;
 function savedSeat(code) {
   if (!code || !/^\d{6}$/.test(code)) return null;
@@ -111,11 +130,11 @@ function savedSeat(code) {
     return s?.code===code && typeof s.token==='string' && s.token.length===64 ? s : null;
   } catch { return null; }
 }
-function roomUrl(code) {
+function roomUrl(code,generation=null) {
   const url = new URL(location.href);
-  url.searchParams.delete('room');url.searchParams.delete('practice');
+  url.searchParams.delete('room');url.searchParams.delete('practice');url.searchParams.delete('generation');
   if(code==='practice')url.searchParams.set('practice','1');
-  else if(code)url.searchParams.set('room',code);
+  else if(code){url.searchParams.set('room',code);if(generation)url.searchParams.set('generation',generation);}
   history.replaceState(null,'',url);
 }
 function setMenu(open) {
@@ -150,6 +169,9 @@ function tile(id) {
   return '<button type="button" class="role-tile '+r.side+'" data-role="'+r.id+'" aria-label="'+t('archive')+' · '+r.name[lang]+'"><span class="role-image"><img src="'+r.art+'" alt="" decoding="async"><span class="role-banner">'+icon(r.side==='good'?'shield':'flame',13)+t(r.side)+'</span></span><span class="role-info"><span class="role-heading"><span class="role-name">'+r.name[lang]+'</span>'+(lang==='zh'?'<span class="role-alt">'+r.name.en+'</span>':'')+'</span><span class="role-desc">'+t(id)+'</span></span></button>';
 }
 function landing() {
+  const notice=byId('arrival-notice');
+  notice.hidden=!arrivalNotice;
+  if(arrivalNotice)notice.textContent=t(arrivalNotice);
   byId('footer').hidden=false;
   const reserve=savedSeat(store.get('reserve'));
   main.innerHTML='<div class="landing"><section class="hero" aria-labelledby="hero-title"><img class="hero-bg" src="./art/hero.webp" alt="" fetchpriority="high"><div class="hero-shade"></div><div aria-hidden="true" class="hero-frame"><i></i><i></i><i></i><i></i></div><div class="hero-copy"><div lang="en" class="herald-line">THE RESISTANCE</div><h1 id="hero-title">'+t('title')+'</h1><p>'+t('description')+'</p><div class="hero-facts"><span>'+icon('people',17)+t('seats')+'</span><span>'+icon('mask',17)+t('hidden')+'</span><span>'+icon('signal',16)+'<b class="fact-long">'+t('online')+'</b><b class="fact-short">'+t('onlineShort')+'</b></span></div><div class="hero-actions"><button class="brass-btn" id="create-room">'+icon('plus',20)+t('create')+'</button><button class="outline-btn" id="join-room">'+icon('door',20)+t('join')+'</button><button class="practice-link" id="practice-room">'+icon('shield',17)+t(hasPractice()?'practiceResume':'practice')+'</button></div></div></section>'+(reserve?'<div class="resume-row"><button class="archive-more" id="resume-seat">'+t('recover')+' · '+reserve.code+'</button></div>':'')+'<section class="archive" aria-labelledby="archive-title"><div class="archive-heading"><div class="archive-title">'+icon('cards',27)+'<h2 id="archive-title">'+t('archive')+'</h2></div><span class="title-rule"></span><button class="archive-more" data-nav="archive">'+t('allRoles')+icon('next',14)+'</button></div><div class="role-grid">'+['merlin','percival','morgana','assassin'].map(tile).join('')+'</div></section></div>';
@@ -159,7 +181,9 @@ function landing() {
   paintBudget();
   if(reserve) byId('resume-seat').onclick=()=>resume(reserve);
 }
-function openEntry(mode,code='') {
+function openEntry(mode,code='',generation=null) {
+  formInvite=generation?{code,generation}:null;
+  arrivalNotice='';byId('arrival-notice').hidden=true;
   formMode=mode;formError='';formBusy=false;
   paintForm({name:store.get('nickname')||'',code,size:5});
   if(!dialog.open) dialog.showModal();
@@ -173,7 +197,11 @@ function paintForm(values) {
   dialog.innerHTML='<div class="entry-inner"><button class="entry-lang" type="button" lang="'+(lang==='zh'?'en':'zh-CN')+'">'+icon('globe',15)+(lang==='zh'?'English':'简体中文')+'</button><button class="xbutton" type="button" aria-label="'+t('close')+'">'+icon('close')+'</button><div class="entry-icon">'+icon(create?'team':'door',26)+'</div><h2 id="entry-title">'+t(formMode)+'</h2><p>'+t(formMode==='practice'?'practiceHint':create?'newHint':'joinHint')+'</p><form id="entry-form" novalidate><label>'+t('name')+'<input name="name" autocomplete="nickname" maxlength="24" required placeholder="'+t('nameHint')+'"></label>'+(create?'<label>'+t('size')+'<select name="size">'+[5,6,7,8,9,10].map(n=>'<option value="'+n+'">'+n+t('playerUnit')+'</option>').join('')+'</select></label>':'<label>'+t('code')+'<input name="code" inputmode="numeric" autocomplete="off" required pattern="[0-9]{6}" maxlength="6" placeholder="'+t('codeHint')+'"></label>')+'<div class="entry-error" role="alert">'+(formError?t(formError):'')+'</div><button type="submit" class="brass-btn" '+(formBusy?'disabled':'')+'>'+icon(create?'plus':'door',18)+t(formBusy?'connecting':formMode)+'</button></form></div>';
   const form=byId('entry-form');
   form.elements.name.value=values.name||'';
-  if(create) form.elements.size.value=values.size||'5'; else form.elements.code.value=values.code||'';
+  if(create) form.elements.size.value=values.size||'5';
+  else {
+    form.elements.code.value=values.code||'';
+    form.elements.code.addEventListener('input',()=>{if(formInvite && form.elements.code.value!==formInvite.code)formInvite=null;});
+  }
   dialog.querySelector('.xbutton').onclick=()=>{if(!formBusy)dialog.close()};
   dialog.querySelector('.entry-lang').onclick=()=>{if(!formBusy)setLanguage(lang==='zh'?'en':'zh');};
   form.onsubmit=enter;
@@ -192,6 +220,7 @@ async function request(path,{method='GET',body,token}={}) {
   stopFor(path,body);
   const headers={};
   if(token) headers.Authorization='Bearer '+token;
+  if(token && path.endsWith('/state'))headers['X-Avalon-Identity']=browserIdentity();
   if(body) headers['Content-Type']='application/json';
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
   httpInFlight.set(controller,path);
@@ -228,22 +257,27 @@ async function enter(e) {
       const data=await startPractice({name,settings:{capacity:Number(fields.size)}});
       store.set('nickname',name);dialog.close();usePractice(data);return;
     }
+    const generation=formMode==='join' && formInvite?.code===fields.code ?formInvite.generation:null;
     if(formMode==='join') {
       const seat=savedSeat(fields.code);
       if(seat) {
         try {
           const data=await request('/api/rooms/'+seat.code+'/state',{token:seat.token});
+          if(generation && data.state?.lifecycle?.generation!==generation){
+            formBusy=false;formError='ROOM_NOT_FOUND';paintForm(fields);return;
+          }
           dialog.close();resume(seat,data);return;
         } catch(e) {
-          if(!['ACCESS','ROOM_NOT_FOUND'].includes(e.message)) throw e;
+          if(!seatLost(e.message))throw e;
           store.remove(seatKey(fields.code));
+          if(e.message!=='ACCESS')throw e;
         }
       }
     }
     const create=formMode==='create';
-    const data=await request(create?'/api/rooms':'/api/rooms/'+fields.code+'/join',{method:'POST',body:create?{name,settings:{capacity:Number(fields.size)}}:{name}});
+    const data=await request(create?'/api/rooms':'/api/rooms/'+fields.code+'/join',{method:'POST',body:{name,identity:browserIdentity(),...(create?{settings:{capacity:Number(fields.size)}}:generation?{generation}:{})}});
     store.set('nickname',name);
-    const seat={token:data.token,code:data.code,playerId:data.playerId};
+    const seat={token:data.token,code:data.code,playerId:data.playerId,generation:data.state?.lifecycle?.generation};
     store.set(seatKey(data.code),JSON.stringify(seat));dialog.close();resume(seat,data);
   } catch(e) {formBusy=false;if(paused()){if(dialog.open)dialog.close();paintBudget();return;}formError=e.message;paintForm(fields);}
 }
@@ -282,17 +316,19 @@ function startChannel(seat) {
     if(refreshOwner!==seat){clearTimeout(pollTimer);pollTimer=setTimeout(refresh,50);}
   },(msg,op)=>{
     if(session!==seat)return;
-    if((op==='open'||op==='state')&&['ACCESS','ROOM_NOT_FOUND'].includes(msg.error)){detach(true);toast(t('noSeat'));return;}
+    if((op==='open'||op==='state'||op==='voice')&&seatLost(msg.error)&&!(op==='voice'&&msg.error==='ACCESS')){arrivalNotice=msg.error;detach(true);return;}
     budgetMessage(msg,seat.code);
   },op=>session===seat&&!budget.forPath('/api/rooms/'+seat.code+'/'+(op==='voice'?'voice':'state')));
 }
 function resume(seat,data) {
   if(session && session!==seat)closeMedia();
   roomChannel?.close();roomChannel=null;reopenAfterBudget=null;desiredRevision=-1;
+  arrivalNotice='';byId('arrival-notice').hidden=true;
+  if(!seat.local)seat.identity=browserIdentity();
   session=seat;appliedStop='';view=null;revision=-1;delay=0;showingOffline=false;
   if(!seat.local)startChannel(seat);
   if(!seat.local){store.set('active',seat.code);store.remove('reserve');}
-  roomUrl(seat.code);clearTimeout(pollTimer);
+  roomUrl(seat.code,seat.generation);clearTimeout(pollTimer);
   if(data) {accept(data);schedule();} else {showRestore();refresh();}
 }
 function toast(msg) {
@@ -318,6 +354,12 @@ function accept(data) {
   if(paused()){syncBudget();return;}
   const needsHeader = !view || view.code!==data.state.code;
   revision=data.revision;view=data.state;
+  const generation=view.lifecycle?.generation;
+  if(generation && !session.local && session.generation!==generation){
+    session.generation=generation;
+    store.set(seatKey(session.code),JSON.stringify({code:session.code,token:session.token,playerId:session.playerId,generation}));
+    roomUrl(session.code,generation);
+  }
   if(needsHeader)header();
   paintRoom();
 }
@@ -339,7 +381,7 @@ async function refresh() {
     if(reopenAfterBudget===active){reopenAfterBudget=null;if(!paused())startChannel(active);}
   } catch(e) {
     if(session!==active)return;
-    if(['ACCESS','ROOM_NOT_FOUND'].includes(e.message)){detach(true);toast(t('noSeat'));return;}
+    if(seatLost(e.message)){arrivalNotice=e.message;detach(true);return;}
     if(paused()){showRestore();return;}
     showingOffline=true;delay=Math.min(12000,Math.max(2300,delay*2));if(view)paintRoom();else showRestore();
   } finally {if(refreshOwner===active)refreshOwner=null;if(session===active)schedule();}
@@ -368,7 +410,8 @@ async function send(type,fields) {
     if(e.message!=='NETWORK')throw e;
     data=await request(path,{method:'POST',body,token:active.token});
   }
-  if(session===active&&type!=='leave')accept(data);
+  if(session===active&&data.closed){arrivalNotice='ROOM_NOT_FOUND';detach(true);}
+  else if(session===active&&type!=='leave')accept(data);
   return data;
 }
 async function act(type,fields={}) {
@@ -411,8 +454,8 @@ if(!inviteAtLoad && new URL(location.href).searchParams.get('practice')==='1'){
   main.textContent=t('restoring');
   reopenPractice();
 }
-else if(restore)resume(restore);
+else if(restore && (!inviteGeneration || restore.generation===inviteGeneration))resume(restore);
 else {
   landing();
-  if(inviteAtLoad)openEntry('join',/^\d{6}$/.test(inviteAtLoad)?inviteAtLoad:'');
+  if(inviteAtLoad)openEntry('join',/^\d{6}$/.test(inviteAtLoad)?inviteAtLoad:'',inviteGeneration);
 }

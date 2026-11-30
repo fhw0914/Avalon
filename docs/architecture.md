@@ -53,7 +53,7 @@ The ledger groups each completed proposal with its Quest and attempt. Public bal
 - 同一房间的公开座位 ID 和邀请链接均不能用于接管座位。创建/加入时服务器生成 256 位随机 bearer token，持有者才能读取本人的视图。数据库保存 SHA-256 摘要。The API authenticates each private read and write. The creator has the same secrecy boundaries as every other player.
 - 浏览器没有数据库绑定，生产 D1 通过 Worker 访问。数据库访问由宿主平台与部署维护者控制。D1 has no client-operated SQL endpoint in this app. The Worker enforces per-room and per-seat authorization; the project does not use PostgreSQL RLS.
 - 座位操作使用房间版本和大厅阶段 ID。选择空椅或 AI 时必须匹配点击时的占位者。换座申请仅双方能读，45 秒有效。随机排座须全体真人同意，成员或座位变化会取消未完成的随机排座。Each update uses a revision compare-and-swap. Conflicts re-read the current room and revalidate. Authenticated reads restore a pending request after refresh. Per-seat request IDs deduplicate transport retries. Game start clears proposals and locks chairs through reconnects and takeover.
-- 等待室离开会让出座位；对局中掉线会保留座位及凭证。服务器依据心跳显示在线状态。An inactive room expires after seven days. Expired rooms become inaccessible and are removed in bounded batches on subsequent room creation.
+- 等待室离开会让出座位；对局中掉线会保留座位及凭证。服务器依据心跳显示在线状态。V6 enforces separate absence, inactivity and hard lifetime deadlines. Expired rooms become inaccessible immediately and are removed in metered batches. [Room lifecycle](V6.md)
 - 成员只能收到自己的角色、认人和查验结果。所有人提交组队票后才公开个人表决。任务执行阶段仅返回提交总数及本人是否已提交。Public Quest results contain aggregated card counts. Private data may be seen by the holder of that player's device and by authorized database administrators.
 - 房间聊天和公开事件保留最近 160 条，投票和任务历史单独记录。Room history persists for the current game. Starting a rematch clears prior game records from the active room view.
 

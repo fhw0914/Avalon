@@ -1,3 +1,5 @@
+import {DEFAULT_LIFECYCLE, validatedLifecycle} from './lifecycle-policy.mjs';
+
 // Project-side reservations. Only a provider-enforced free plan can cap charges
 // for traffic that reaches the edge before this code begins executing.
 const DAY = 86_400_000;
@@ -6,7 +8,7 @@ const MAX_ALLOCATIONS = Object.freeze({workerRequests:60_000, readRows:2_000_000
 export const QUOTA_ROOM_HARD_MAX = 128;
 const thresholds = {warn:70, restrict:85, optional:90, admit:95};
 const defaultPolicy = {pauseCreate:false, pauseOnline:false, pauseRelay:false,
-  disableOptional:false, maxRooms:24, thresholds};
+  disableOptional:false, maxRooms:24, thresholds, lifecycle:DEFAULT_LIFECYCLE};
 const daily = ['workerRequests','readRows','writeRows'];
 const allowedOps = new Set(['create','join','start','voice','voice-inbox','optional','state','action','connect','ingress','static','persist','maintenance','admin']);
 const denied = new WeakMap();
@@ -28,7 +30,7 @@ function limits(env) {
 // Leave a small share of each daily allocation for authenticated status/controls.
 // Small simulations still preserve most of the allocation for game traffic.
 function publicLimits(hard) {
-  const control = {workerRequests:2,readRows:3010,writeRows:8};
+  const control = {workerRequests:2,readRows:3310,writeRows:8};
   return Object.fromEntries(daily.map(k=>[k,hard[k]-Math.min(Math.floor(hard[k]/4),
     Math.max(control[k],Math.ceil(hard[k]*0.02)))]));
 }
@@ -40,7 +42,8 @@ function classify(percent,policy) {
   return percent>=policy.thresholds.warn?'warning':'normal';
 }
 function snapshot(row,hard,now,measured) {
-  const policy=JSON.parse(row.policy);
+  const stored=JSON.parse(row.policy);
+  const policy={...stored,lifecycle:{...DEFAULT_LIFECYCLE,...stored.lifecycle}};
   const storageKnown=measured!=null||row.storage_floor>0;
   const size=(measured??row.storage_floor)+row.storage_pending;
   const used={workerRequests:row.worker_requests,readRows:row.read_rows,writeRows:row.write_rows,storageBytes:size};
@@ -187,7 +190,7 @@ export async function finishQuota(db,admission) {
 }
 
 export async function readQuota(db,env,now=Date.now()) {
-  try{return await reserveQuota(db,env,'admin',{readRows:3004},now);}
+  try{return await reserveQuota(db,env,'admin',{readRows:3304},now);}
   catch(e){
     if(e.code!=='QUOTA_STOPPED'||!['budget','policy-or-budget'].includes(e.reason))throw e;
     const status=await reserveQuota(db,env,'admin',{},now);
@@ -202,7 +205,8 @@ function validated(previous,patch){
   }
   if(owned(patch,'maxRooms')&&(!Number.isInteger(patch.maxRooms)||patch.maxRooms<1||patch.maxRooms>QUOTA_ROOM_HARD_MAX))bad();
   if(owned(patch,'thresholds')&&(!record(patch.thresholds)||Object.keys(patch.thresholds).some(k=>!owned(thresholds,k))))bad();
-  const merged={...previous,...patch,thresholds:{...previous.thresholds,...patch.thresholds}};
+  const lifecycle=owned(patch,'lifecycle')?validatedLifecycle(previous.lifecycle,patch.lifecycle):previous.lifecycle;
+  const merged={...previous,...patch,lifecycle,thresholds:{...previous.thresholds,...patch.thresholds}};
   let prior=0;
   for(const [k,ceiling] of Object.entries(thresholds)){
     const v=merged.thresholds[k];
@@ -216,7 +220,7 @@ export async function updateQuota(db,env,patch,now=Date.now()) {
   // from replacing one another. Every retry reserves its own control work.
   for(let i=0;i<4;i++){
     let admission;
-    try{admission=await reserveQuota(db,env,'admin',{readRows:3007,writeRows:1},now);}
+    try{admission=await reserveQuota(db,env,'admin',{readRows:3307,writeRows:1},now);}
     catch(e){
       if(e.code!=='QUOTA_STOPPED'||!['budget','policy-or-budget'].includes(e.reason))throw e;
       admission=await reserveQuota(db,env,'admin',{readRows:3,writeRows:1},now);

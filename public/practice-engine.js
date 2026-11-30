@@ -291,6 +291,8 @@ const DEFAULT_SETTINGS = {
 };
 const CLOSED_BALLOTS = {voiceDuringVote:false,extraDiscussion:false};
 const READY_CUTOFF = 35_000;
+const HOST_RECONNECT_GRACE = 120_000;
+const HOST_TRANSFER_TTL = 60_000;
 const CHAT_LIMIT = 160;
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const has = (object, key) => Object.hasOwn(object, key);
@@ -354,7 +356,7 @@ function activePlayer(room, id) {
   return player;
 }
 function isOnline(player, now) {
-  return !!player.isBot || !player.botControlled && player.lastSeenAt !== null && now - player.lastSeenAt < READY_CUTOFF;
+  return !!player.isBot || !player.accessRevoked && !player.botControlled && player.lastSeenAt != null && now - player.lastSeenAt < READY_CUTOFF;
 }
 function enter(room, phase, now) {
   room.phase = phase;
@@ -374,7 +376,7 @@ function event(room, key, data, now) {
 }
 function resetGame(room, now) {
   Object.assign(room, {
-    gameId: null, seatRequests:[], roles: {}, inspections: {}, confirmed: {}, votes: {}, cards: {},
+    gameId: null, seatRequests:[], hostTransfer:null, roles: {}, inspections: {}, confirmed: {}, votes: {}, cards: {},
     leaderId: null, quest: 1, team: [], rejections: 0, history: [], results: [],
     ladyId: null, ladyUsed: [], startedAt: null, endedAt: null, winner: null,
     ending: null, targetId: null, finalSeats: null, evilChat:[], botTiming:null, voiceClock:null,
@@ -386,31 +388,36 @@ function resetGame(room, now) {
   for (const p of room.players) { p.ready = !!p.isBot; p.botControlled = false; }
   enter(room, 'lobby', now);
 }
-function createRoom(code, playerId, nickname, options = {}, now = Date.now()) {
+function createRoom(code, playerId, nickname, options = {}, now = Date.now(), identityHash = null) {
   const defaults = {...DEFAULT_SETTINGS,voiceMode:'sequential',botSpeech:'tts'};
   const room = {code,flowVersion:2,hostId:playerId,players:[],settings:normalizeSettings(defaults,options),chat:[]};
   resetGame(room, now);
-  joinRoom(room, playerId, nickname, now);
+  joinRoom(room, playerId, nickname, now, identityHash);
   syncBotRoster(room, now);
   return room;
 }
-function joinRoom(room, playerId, nickname, now = Date.now()) {
+function joinRoom(room, playerId, nickname, now = Date.now(), identityHash = null) {
+  requireThat(!identityHash || !room.bans?.some(ban => ban.identityHash === identityHash), 'ROOM_BANNED');
   requireThat(room.phase === 'lobby', 'ROOM_STARTED');
   requireThat(room.players.length < room.settings.capacity, 'ROOM_FULL');
   requireThat(typeof playerId === 'string' && /^[a-z0-9_-]{1,128}$/i.test(playerId) &&
     !(playerId in Object.prototype) && !room.players.some(p => p.id === playerId), 'BAD_INPUT');
   const name = cleanText(nickname, 24);
   requireThat(!room.players.some(p => p.name.toLowerCase() === name.toLowerCase()), 'NAME_TAKEN');
-  const player = {id:playerId,name,ready:false,lastSeenAt:now,lastChatAt:null};
+  const player = {id:playerId,name,ready:false,joinedAt:now,lastSeenAt:now,lastChatAt:null,identityHash};
+  room.joinOrder = (room.joinOrder ?? room.players.length) + 1;
+  player.joinOrder = room.joinOrder;
   assignMissingSeats(room);
   player.seat = openSeat(room);
   seatsChanged(room);
   room.players.push(player);
   room.players.sort((a,b)=>a.seat-b.seat);
   event(room, 'joined', {playerId,name,seat:player.seat},now);
+  if (!room.hostId) reconcileHost(room,now);
 }
 function touchPlayer(room, playerId, now = Date.now()) {
   const p = activePlayer(room, playerId);
+  requireThat(!p.accessRevoked, 'REMOVED');
   requireThat(!p.isBot, 'ACCESS');
   if (p.botControlled) {
     p.botControlled = false;
@@ -514,6 +521,7 @@ function start(room, now) {
   }
   room.settings = normalizeSettings(DEFAULT_SETTINGS,room.settings);
   room.seatRequests = [];
+  room.hostTransfer = null;
   const deck = getDeck(room.settings);
   for (let i = deck.length - 1; i > 0; i--) {
     const j = randomInt(i + 1);
@@ -533,8 +541,12 @@ function finish(room, winner, ending, now) {
   room.ending = ending;
   room.endedAt = now;
   room.finalSeats = room.players.map((p, i) => ({id: p.id, name: p.name, seat: p.seat ?? i+1}));
+  room.revealState = null;
+  room.playbackGate = null;
+  room.botTiming = null;
+  room.speechEndsAt = null;
   enter(room, 'ended', now);
-  event(room, 'gameEnded', {winner, ending}, now);
+  event(room, ending === 'hostEnded' ? 'gameAborted' : 'gameEnded', {winner, ending}, now);
 }
 function updateTeam(room, id, action, now) {
   requireThat(room.leaderId === id, 'NOT_LEADER');
@@ -652,16 +664,89 @@ function inspect(room, id, target, now) {
   event(room, 'ladyPassed', {from: id, target}, now);
   beginAttempt(room,now);
 }
+function setHost(room, successor, now) {
+  const id = successor?.id ?? null;
+  if (room.hostId === id) return false;
+  room.hostId = id;
+  room.hostTransfer = null;
+  if (successor) event(room,'hostChanged',{playerId:id,name:successor.name},now);
+  return true;
+}
+
+function successor(room, now, departing) {
+  const candidates = room.players.filter(p => p.id !== departing && !p.isBot && isOnline(p,now));
+  // Older saves may lack joinedAt; their original join events retain the order
+  // even after a seat exchange. Historic players precede newly admitted ones.
+  const joined = p => p.joinedAt ?? room.chat.find(m => m.event === 'joined' && m.data?.playerId === p.id)?.at ?? 0;
+  return candidates.sort((a,b) => joined(a)-joined(b) || (a.joinOrder ?? 0)-(b.joinOrder ?? 0))[0];
+}
+
+function reconcileHost(room, now = Date.now()) {
+  let changed = false;
+  if (room.hostTransfer && (room.hostTransfer.expiresAt <= now || room.phase !== 'lobby')) {
+    room.hostTransfer = null;
+    changed = true;
+  }
+  const host = room.players.find(p => p.id === room.hostId);
+  if (host && !host.isBot && !host.accessRevoked) {
+    if (now < (host.lastSeenAt ?? host.leftAt ?? room.phaseSince) + HOST_RECONNECT_GRACE) return changed;
+  }
+  const next = successor(room,now,room.hostId);
+  // Preserve a disconnected human host when nobody else is present. Whoever
+  // returns first can subsequently claim responsibility after the grace period.
+  return next ? setHost(room,next,now) : changed;
+}
+
 function removePlayer(room, player, key, now) {
   seatsChanged(room,[player.id]);
+  if (room.hostTransfer?.to === player.id) room.hostTransfer = null;
   room.players = room.players.filter(p => p.id !== player.id);
-  if (room.hostId === player.id) {
-    const humans = room.players.filter(p => !p.isBot);
-    room.hostId = (humans.find(p => isOnline(p, now)) ?? humans[0])?.id ?? null;
-    if (!room.hostId) room.players = [];
-  }
+  if (room.hostId === player.id) setHost(room,successor(room,now,player.id),now);
+  if (!room.players.some(p => !p.isBot && !p.accessRevoked)) room.players = [];
   room.settings.botCount = room.players.filter(p => p.isBot).length;
   event(room, key, {playerId:player.id,name:player.name,seat:player.seat},now);
+}
+
+function kickPlayer(room, actor, action, now) {
+  if (action.phaseId !== undefined || room.phase !== 'lobby') requireThat(action.phaseId === room.phaseId,'STALE_PHASE');
+  const p = room.players.find(seat => seat.id === action.target);
+  requireThat(p && p.id !== actor && !p.accessRevoked,'ILLEGAL_TARGET');
+  requireThat(action.ban === undefined || typeof action.ban === 'boolean','BAD_INPUT');
+  const inGame = !['lobby','ended'].includes(room.phase);
+  requireThat(!p.isBot || (!inGame && !action.ban),'ILLEGAL_TARGET');
+  if (action.ban) {
+    requireThat(p.identityHash,'IDENTITY_REQUIRED');
+    if (!room.bans?.some(b => b.identityHash === p.identityHash)) {
+      (room.bans ??= []).push({id:crypto.randomUUID(),name:p.name,identityHash:p.identityHash,at:now});
+    }
+  }
+  if (!inGame) return removePlayer(room,p,'removed',now);
+  // Preserve the seat as the identity of all sealed ballots and prior events.
+  // The revoked human credential can never resume this particular seat.
+  Object.assign(p,{accessRevoked:true,lastSeenAt:null,leftAt:now,playbackEnabled:false,botControlled:!!room.settings.takeover});
+  releasePlayback(room,p.id);
+  event(room,'removed',{playerId:p.id,name:p.name,seat:p.seat},now);
+  if (p.botControlled) event(room,'botTookOver',{playerId:p.id,name:p.name},now);
+  else finish(room,null,'hostEnded',now);
+}
+
+function hostTransfer(room,id,action,now) {
+  requireThat(room.phase === 'lobby','WRONG_PHASE');
+  requireThat(action.phaseId === room.phaseId,'STALE_PHASE');
+  if (action.type === 'requestHostTransfer') {
+    requireThat(room.hostId === id,'HOST_ONLY');
+    const next = room.players.find(p => p.id === action.target);
+    requireThat(next && next.id !== id && !next.isBot && isOnline(next,now),'ILLEGAL_TARGET');
+    requireThat(!room.hostTransfer || room.hostTransfer.expiresAt <= now,'HOST_TRANSFER_PENDING');
+    room.hostTransfer = {id:crypto.randomUUID(),from:id,to:next.id,expiresAt:now+HOST_TRANSFER_TTL};
+    return;
+  }
+  const proposal = room.hostTransfer;
+  requireThat(proposal && proposal.id === action.id && proposal.from === room.hostId && proposal.expiresAt > now,'HOST_TRANSFER_EXPIRED');
+  requireThat(proposal.to === id,'ACCESS');
+  requireThat(typeof action.accept === 'boolean','BAD_INPUT');
+  if (action.accept) setHost(room,activePlayer(room,id),now);
+  else room.hostTransfer = null;
 }
 // Older saves may include an optional extra discussion or a vote-microphone
 // option. Preserve their explicit discussion choice, roster and sealed ballots.
@@ -682,7 +767,8 @@ function upgradeVoiceFlow(room,now) {
 }
 // Advance a persisted deadline only through the same transaction as every player command.
 function advanceClock(room,now=Date.now()) {
-  let changed = upgradeVoiceFlow(room,now);
+  let changed = reconcileHost(room,now);
+  changed = upgradeVoiceFlow(room,now) || changed;
   if (room.phase === 'lobby') return expireSeatRequests(room,now) || changed;
   if (room.flowVersion !== 2) return changed;
   if (room.playbackGate) {
@@ -732,7 +818,7 @@ function releasePlayback(room,id) {
   }
 }
 const PHASE = {
-  ready:'lobby', settings:'lobby', fillBots:'lobby', kick:'lobby', moveSeat:'lobby',shuffleSeats:'lobby', botProfile:'lobby', start:'lobby',
+  ready:'lobby', settings:'lobby', fillBots:'lobby', moveSeat:'lobby',shuffleSeats:'lobby', botProfile:'lobby', start:'lobby',
   takeSeat:'lobby', requestSeatSwap:'lobby', respondSeatRequest:'lobby', cancelSeatRequest:'lobby',
   endVoiceTurn:'propose',
   confirm:'reveal', draft:'propose', propose:'propose', vote:'vote', mission:'mission',
@@ -745,6 +831,7 @@ function applyAction(room, id, action, now = Date.now(), controller = 'human') {
   const player = activePlayer(room, id);
   requireThat(isObject(action) && typeof action.type === 'string', 'BAD_INPUT');
   const actingAsBot = controller === 'bot';
+  requireThat(actingAsBot || !player.accessRevoked, 'REMOVED');
   requireThat(actingAsBot === !!(player.isBot || player.botControlled), 'ACCESS');
   if (actingAsBot) requireThat(BOT_ACTIONS.includes(action.type), 'ACCESS');
   upgradeVoiceFlow(room,now);
@@ -758,7 +845,7 @@ function applyAction(room, id, action, now = Date.now(), controller = 'human') {
       requireThat(action.phaseId === room.phaseId, 'STALE_PHASE');
     }
   }
-  if (['settings', 'fillBots', 'kick', 'botProfile', 'start','moveSeat','shuffleSeats'].includes(action.type)) requireThat(id === room.hostId, 'HOST_ONLY');
+  if (['settings', 'fillBots', 'kick', 'unban', 'endGame', 'botProfile', 'start','moveSeat','shuffleSeats'].includes(action.type)) requireThat(id === room.hostId, 'HOST_ONLY');
   switch (action.type) {
     case 'takeSeat': case 'moveSeat': case 'shuffleSeats':
     case 'requestSeatSwap': case 'respondSeatRequest': case 'cancelSeatRequest':
@@ -843,15 +930,29 @@ function applyAction(room, id, action, now = Date.now(), controller = 'human') {
       room.playbackGate=null;
       enter(room,'finalTeam',now);
       break;
-    case 'kick': {
-      const target = room.players.find(p => p.id === action.target);
-      requireThat(target && target.id !== id, 'ILLEGAL_TARGET');
-      removePlayer(room, target, 'removed', now);
+    case 'kick':
+      kickPlayer(room,id,action,now);
+      break;
+    case 'unban': {
+      requireThat(room.bans?.some(b => b.id === action.target),'ILLEGAL_TARGET');
+      room.bans = room.bans.filter(b => b.id !== action.target);
       break;
     }
+    case 'requestHostTransfer': case 'respondHostTransfer':
+      hostTransfer(room,id,action,now);
+      break;
+    case 'endGame':
+      requireThat(!['lobby','ended'].includes(room.phase),'WRONG_PHASE');
+      requireThat(room.phaseId === action.phaseId,'STALE_PHASE');
+      finish(room,null,'hostEnded',now);
+      break;
     case 'leave':
       if (['lobby', 'ended'].includes(room.phase)) removePlayer(room, player, 'left', now);
-      else { player.lastSeenAt = null; player.leftAt = now; }
+      else {
+        player.lastSeenAt = null;
+        player.leftAt = now;
+        if (room.hostId === id) setHost(room,successor(room,now,id),now);
+      }
       return;
     case 'start': start(room, now); break;
     case 'confirm':
@@ -879,8 +980,8 @@ function applyAction(room, id, action, now = Date.now(), controller = 'human') {
       else finish(room, 'good', 'merlinSafe', now);
       break;
     case 'rematch': {
-      const host = room.players.find(p => p.id === room.hostId);
-      if (!host || !isOnline(host, now)) room.hostId = id;
+      reconcileHost(room,now);
+      room.players = room.players.filter(p => !p.accessRevoked);
       if (room.flowVersion !== 2) {
         room.flowVersion=2;
         room.settings=normalizeSettings(DEFAULT_SETTINGS,room.settings);
@@ -951,8 +1052,9 @@ function teamChanges(initial,team) {
 function publicProposal(record) {
   return {...record,finalTeam:record.team,teamChanges:teamChanges(record.initialTeam,record.team)};
 }
-function viewRoom(room, id, now = Date.now()) {
+function viewRoom(room, id, now = Date.now(), controller = 'human') {
   const viewer = activePlayer(room,id);
+  requireThat(!viewer.accessRevoked || (controller === 'bot' && viewer.botControlled), 'REMOVED');
   const role = room.roles[id] ?? null;
   const known = knowledge(room,id);
   // V3 house rule. Only cards already visible to this Evil seat get an exact label.
@@ -964,7 +1066,7 @@ function viewRoom(room, id, now = Date.now()) {
     const p = room.players.find(current => current.id === seat.id);
     return {id:seat.id, name:seat.name, seat:seat.seat ?? i+1, ready:!!p?.ready, online:!!p && isOnline(p, now),
       confirmed:has(room.confirmed, seat.id), voted:has(room.votes, seat.id),
-      isBot:!!p?.isBot,botControlled:!!p?.botControlled,avatar:p?.avatar ?? null,
+      accessRevoked:!!p?.accessRevoked,isBot:!!p?.isBot,botControlled:!!p?.botControlled,avatar:p?.avatar ?? null,
       difficulty:p?.isBot ? p.difficulty : p?.botControlled ? 'normal' : null,
       personality:p?.isBot ? p.personality : p?.botControlled ? 'analytical' : null};
   });
@@ -991,18 +1093,21 @@ function viewRoom(room, id, now = Date.now()) {
         channel:room.playbackGate.channel,needsAck:room.playbackGate.pending.includes(id)} : null,
     team:room.team, rejections:room.rejections, history:room.history.map(publicProposal), results:room.results,
     submissions:Object.keys(room.cards).length, ladyId:room.ladyId, ladyUsed:room.ladyUsed,
-    private:{role,known,knownRoles,seatRequest:seatRequestFor(room,id,now),playbackEnabled:!!viewer.playbackEnabled,
+    private:{role,known,knownRoles,
+      hostTransfer:room.hostTransfer?.expiresAt > now && [room.hostTransfer.from,room.hostTransfer.to].includes(id) ? {...room.hostTransfer} : null,
+      ...(id===room.hostId ? {bans:(room.bans??[]).map(({id,name,at})=>({id,name,at}))} : {}),
+      seatRequest:seatRequestFor(room,id,now),playbackEnabled:!!viewer.playbackEnabled,
       knownType:role==='merlin'?'visibleEvil':role==='percival'?(getDeck(room.settings).includes('morgana')?'merlinCandidates':'merlin'):
         knowsAllies?'evilAllies':'none',faction:role ? faction(role) : null,
       inspections:room.inspections[id] ?? [], submitted:has(room.cards, id),
       voted:has(room.votes, id), assassinTargets},
     chat, startedAt:room.startedAt, endedAt:room.endedAt,
     winner:room.winner, ending:room.ending, targetId:room.targetId,
-    revealed:room.phase === 'ended' ? room.roles : null,
+    revealed:room.phase === 'ended' && room.ending !== 'hostEnded' ? room.roles : null,
   };
 }
 
-return {QUEST_SIZES, faction, getDeck, createRoom, joinRoom, touchPlayer, activateCaretakers, advanceClock, applyAction, viewRoom};
+return {QUEST_SIZES, faction, getDeck, createRoom, joinRoom, touchPlayer, activateCaretakers, reconcileHost, advanceClock, applyAction, viewRoom};
 })();
 
 const mod_dialogue = (() => {
@@ -1885,7 +1990,7 @@ function advanceBots(room, now = Date.now()) {
   // actually review the same named team before the sealed vote begins.
   const botLeader = room.phase === 'propose' && bots.find(p => p.id === room.leaderId);
   if (botLeader) {
-    const v = structuredClone(viewRoom(room,botLeader.id,now));
+    const v = structuredClone(viewRoom(room,botLeader.id,now,'bot'));
     const incomplete = v.team.length !== v.questSizes[v.quest - 1];
     const planned = (!timing.drafted || incomplete) && decideBot(v,profile(botLeader));
     if (planned?.type === 'propose') {
@@ -1898,7 +2003,7 @@ function advanceBots(room, now = Date.now()) {
   for (const seat of bots) {
     if (elapsed < pace * (.55 + jitter(seat.id,phaseId) * .85)) continue;
     // Strategy only receives the same serialized, per-seat payload available to a human.
-    const view = structuredClone(viewRoom(room,seat.id,now));
+    const view = structuredClone(viewRoom(room,seat.id,now,'bot'));
     const opts = profile(seat);
     const speaker = view.voice.speakerId;
     if (view.phase === 'propose' && speaker) {
@@ -1994,7 +2099,7 @@ function advanceImmersiveBots(room,now) {
     if (!humanQuiet || now-(lastLine?.at??room.phaseSince)<gap || timing.freeLines>=4) return false;
     const volunteers=[];
     for (const seat of seats) {
-      const view=structuredClone(viewRoom(room,seat.id,now));
+      const view=structuredClone(viewRoom(room,seat.id,now,'bot'));
       const question=recentHuman?pendingBotQuestion(view):null;
       if (question && say(view,profile(seat),'public','reply',question)) {
         ++timing.freeLines;
@@ -2014,7 +2119,7 @@ function advanceImmersiveBots(room,now) {
   }
   for (const seat of seats) {
     if (elapsed<pace*(.5+jitter(seat.id,phaseId)*.65)) continue;
-    const v=structuredClone(viewRoom(room,seat.id,now));
+    const v=structuredClone(viewRoom(room,seat.id,now,'bot'));
     const opts=profile(seat);
     if (['initialTeam','finalTeam'].includes(v.phase)) {
       if (v.me!==v.leaderId) continue;

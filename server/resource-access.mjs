@@ -1,3 +1,4 @@
+import {lifecycleReport,markRoomClosed,sweepLifecycle} from './lifecycle.mjs';
 import {reserveQuota, finishQuota, readQuota, updateQuota, defaultQuota} from './quota.mjs';
 
 // Created by the Node SQLite adapter. A string environment value can never
@@ -46,7 +47,7 @@ export function resourceCost(op, body, workerRequests=1) {
   let readRows=0,writeRows=0,storageBytes=0;
   switch(op) {
     case 'create':
-      readRows=650;writeRows=240;storageBytes=128*1024;break;
+      readRows=1000;writeRows=246;storageBytes=128*1024;break;
     case 'join':
       readRows=84;writeRows=10;storageBytes=2*MAX_ROOM_BYTES;break;
     case 'action': case 'start':
@@ -54,9 +55,10 @@ export function resourceCost(op, body, workerRequests=1) {
     case 'state':
       readRows=4;break;
     case 'persist':
-      // One room row and its old/new updated_at index entries. A failed CAS
+      // The room row and its old/new activity and expiry index entries. A failed CAS
       // changes none; the reserve also covers reading the next retry snapshot.
-      writeRows=3;readRows=body?.reactivate?320:8;
+      writeRows=1+(body?.updatedAtChanged===false?0:2)+(body?.expiryChanged===false?0:2);
+      readRows=body?.reactivate?320:8;
       storageBytes=body?.growth??(2*MAX_ROOM_BYTES);break;
     case 'voice':
       // Inbox inspects at most 48 indexed destination rows; see voice.mjs.
@@ -128,7 +130,7 @@ function externalResource(key,period,source) {
 }
 export async function ownerResources(env,patch) {
   const now=Date.now(),mode=resourceMode(env),verified=verifiedModes.has(mode);
-  let meter,activity={onlinePlayers:null,activeRooms:null,gamesToday:null};
+  let meter,lifecycle=null,activity={onlinePlayers:null,activeRooms:null,gamesToday:null};
   if(verified) {
     if(!env.DB)stop('storage-unavailable');
     const db=primaryDB(env);
@@ -144,6 +146,7 @@ export async function ownerResources(env,patch) {
          AND json_extract(p.value,'$.lastSeenAt')>=?) AS onlinePlayers`).bind(now-ACTIVE_ROOM_LEASE,now-35_000).first();
       const games=await db.prepare('SELECT CASE WHEN games_day=? THEN games_today ELSE 0 END AS value FROM avalon_quota WHERE id=1')
         .bind(Math.floor(now/86400000)).first();
+      lifecycle=await lifecycleReport(db,now);
       const complete=row.activeRooms<=128;
       activity={onlinePlayers:complete?Number(row.onlinePlayers):null,activeRooms:complete?Number(row.activeRooms):null,gamesToday:Number(games.value)};
     }
@@ -153,12 +156,45 @@ export async function ownerResources(env,patch) {
   }
   const relay=env.TURN_COST_MODE==='unmetered' && !!env.TURN_URLS && !!env.TURN_SHARED_SECRET && !meter.policy.pauseRelay && !meter.policy.disableOptional && !['optional','admission','stopped'].includes(meter.stage);
   return {...meter,stage:stageNames[meter.stage]??meter.stage,mode,providerVerified:verified&&mode!=='local',
-    freeWindowEndsAt:mode.startsWith('sites-')?SITES_WINDOW_END:null,now,activity,
+    freeWindowEndsAt:mode.startsWith('sites-')?SITES_WINDOW_END:null,now,activity,lifecycle,
     resources:[...meter.resources,externalResource('durableObjectRequests','day','disabled'),externalResource('durableObjectCompute','day','disabled'),
       externalResource('relayBytes','continuous',relay?'operator-unmetered':'disabled'),externalResource('sfu','continuous','disabled'),
       externalResource('aiCalls','month','disabled'),externalResource('githubPages','month','external-unavailable'),
       externalResource('githubActions','month','external-unavailable')],
     possiblePaidServices:['external-account-usage',...(mode.startsWith('sites-')?['sites-after-free-window']:[])],relayEnabled:relay};
+}
+
+// The API authenticates the owner before dispatch. Each destructive step receives
+// its own bounded reservation. The generation comes from the displayed report.
+export async function manageOwnerRooms(env,body,now=Date.now()) {
+  const db=primaryDB(env);
+  const fail=code=>{throw Object.assign(new Error(code),{code});};
+  if(body?.action==='sweep' && Object.keys(body).length===1){
+    await reserveQuota(db,env,'admin',{workerRequests:1},now);
+    return sweepLifecycle(db,env,{now,admin:true});
+  }
+  if(body?.action!=='close'||!/^\d{6}$/.test(body.code)||typeof body.code!=='string'||
+    typeof body.generation!=='string'||!/^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.test(body.generation)||
+    Object.keys(body).length!==3)fail('BAD_INPUT');
+  let closed=false;
+  for(let attempt=0;attempt<3;attempt++){
+    await reserveQuota(db,env,'admin',{workerRequests:attempt===0?1:0,readRows:8,writeRows:8},now);
+    const row=await db.prepare('SELECT code,generation,revision,closed_at,expires_at,expiry_reason FROM avalon_rooms WHERE code=?')
+      .bind(body.code).first();
+    if(!row||row.generation!==body.generation)fail('ROOM_NOT_FOUND');
+    if(row.closed_at!==null)break;
+    closed=await markRoomClosed(db,row,now,row.expires_at<=now);
+    if(closed)break;
+    if(attempt===2)fail('BUSY');
+  }
+  try{
+    const result=await sweepLifecycle(db,env,{now,code:body.code,admin:true});
+    return {...result,closed:Number(closed)+result.closed};
+  }catch(error){
+    // Access is already revoked. Cleanup can resume in a later metered batch.
+    if(error.code?.startsWith('QUOTA_'))return {closed:Number(closed),reclaimed:0,pending:1};
+    throw error;
+  }
 }
 
 // The Worker receives static traffic before app code can run. Reserve small

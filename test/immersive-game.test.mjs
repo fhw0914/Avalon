@@ -257,6 +257,7 @@ test('unlimited floor persists while present, allows reconnection, and skips an 
   assert.equal(v().voice.endsAt,null);
   const epoch=v().voice.epoch;
   for(const elapsed of [55_000,110_000,165_000]) {
+    touchPlayer(r,r.hostId,T+elapsed);
     touchPlayer(r,current,T+elapsed);
     assert.equal(advanceClock(r,T+elapsed),false);
   }
@@ -281,6 +282,7 @@ test('host can recover a long unresponsive floor only at the current epoch witho
   const epoch=viewRoom(r,speaker,T).voice.epoch;
   assert.equal(viewRoom(r,r.hostId,T+299_999).discussion.canSkip,false);
   rejects('ACCESS',()=>cmd(r,r.hostId,'skipAbsentSpeaker',{epoch},T+299_999));
+  touchPlayer(r,r.hostId,T+300_000);
   touchPlayer(r,speaker,T+300_000);
   assert.equal(advanceClock(r,T+300_001),false);
   assert.equal(viewRoom(r,speaker,T+300_001).discussion.canSkip,false);
@@ -298,6 +300,7 @@ test('duration presets and a custom clock expire in turn-based mode; saved open 
     assert.equal(r.settings.voiceDuringVote,false);
     assert.equal(r.settings.extraDiscussion,false);
     const speaker=r.speakingOrder[0],deadline=T+seconds*1000;
+    touchPlayer(r,r.hostId,deadline-1);
     touchPlayer(r,speaker,deadline-1);
     assert.equal(advanceClock(r,deadline-1),false);
     assert.equal(viewRoom(r,speaker,deadline).voice.canSend,false);

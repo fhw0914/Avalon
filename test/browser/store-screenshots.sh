@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Called only by the trusted feature-push jobs with private synthetic test accounts.
 set -euo pipefail
+version=v5
 case "$1" in
   board) scenes='mode-sequential mode-free sequential-initial-team free-initial-team sequential-mobile-team free-mobile-team sequential-final-ballot free-final-ballot quota-admin quota-stopped quota-public quota-new-rooms quota-numeric-stop' ;;
   media) scenes='voice-diagnostics' ;;
+  lifecycle) version=v6; scenes='host-management kick-confirmation expiry-warning' ;;
   *) exit 2 ;;
 esac
 captures=$2
 repo=$3
-branch=qa/v5-evidence
+branch=qa/$version-evidence
 cd "$repo"
 git config user.name github-actions[bot]
 git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -22,12 +24,12 @@ else
 fi
 mkdir -p screenshots
 for scene in $scenes; do
-  file="v5-$scene.png"
+  file="$version-$scene.png"
   test "$(file --brief --mime-type "$captures/$file")" = 'image/png'
   install -m 644 "$captures/$file" "screenshots/$file"
   git add -- "screenshots/$file"
 done
 if ! git diff --cached --quiet; then
-  git commit -m "Capture V5 $1 synthetic scenes at ${GITHUB_SHA:0:12}"
+  git commit -m "Capture ${version^^} $1 synthetic scenes at ${GITHUB_SHA:0:12}"
   git push origin "HEAD:refs/heads/$branch"
 fi

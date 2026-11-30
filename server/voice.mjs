@@ -1,10 +1,10 @@
 import { voiceView, eligibleVoicePeer } from './voice-rules.mjs';
 import {ACTIVE_ROOM_LEASE} from './resource-access.mjs';
+import {readLifecycleRoom} from './lifecycle.mjs';
 
 const LEASE = 20_000;
 const REFRESH = 8_000;
 const SIGNAL_TTL = 90_000;
-const ROOM_TTL = 7 * 24 * 60 * 60 * 1000;
 const UUID = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
 const plain = x => x !== null && typeof x === 'object' && !Array.isArray(x);
 function fail(code) { throw Object.assign(new Error(code), { code }); }
@@ -49,10 +49,10 @@ function permitsTurnDescription(sdp,canSend) {
 }
 
 function validateRequest(body) {
-  check(plain(body) && fields(body,['clientId','join','config','epoch','after','signals','leave']) &&
+  check(plain(body) && fields(body,['clientId','join','config','epoch','after','signals','leave','speaking']) &&
     UUID.test(body.clientId) && typeof body.epoch === 'string' && body.epoch.length <= 240 &&
     Number.isSafeInteger(body.after ?? 0) && (body.after ?? 0) >= 0);
-  for (const field of ['join','config','leave']) check(body[field] === undefined || typeof body[field] === 'boolean');
+  for (const field of ['join','config','leave','speaking']) check(body[field] === undefined || typeof body[field] === 'boolean');
   check(Array.isArray(body.signals ?? []) && (body.signals ?? []).length <= 36);
   for (const signal of body.signals ?? []) validateSignal(signal);
   check(!body.leave || !body.signals?.length);
@@ -79,24 +79,24 @@ export async function voiceIceServers(env, room, player, now) {
 }
 
 function authorized(payload, key, now) {
-  const {room,sessions} = JSON.parse(payload);
+  const {room,sessions,revoked=[]} = JSON.parse(payload);
+  if(revoked.includes(key)) fail('REMOVED');
   const id = sessions[key]?.id;
   const seat = room.players.find(p => p.id === id);
-  if (!seat || seat.isBot || seat.botControlled) fail('ACCESS');
+  if (!seat || seat.isBot || seat.botControlled || seat.accessRevoked) fail('ACCESS');
   return {room,id,voice:voiceView(room,id,now)};
 }
 
 async function readRoom(db, code, now) {
-  const row = await db.prepare('SELECT payload,revision,updated_at FROM avalon_rooms WHERE code=? AND updated_at>=?')
-    .bind(code,now-ROOM_TTL).first();
-  if (!row) fail('ROOM_NOT_FOUND');
+  const row=await readLifecycleRoom(db,code);
+  if (!row || row.life.closedAt!=null || row.life.expiresAt<=now) fail('ROOM_NOT_FOUND');
   // Reopen a dormant room through its authenticated state endpoint and atomic
   // concurrency trigger before accepting any standalone signaling.
   if(now-row.updated_at>ACTIVE_ROOM_LEASE)fail('STALE_PHASE');
   return row;
 }
 
-async function peersAndEnrollment(db, env, code, id, body, now, players) {
+async function peersAndEnrollment(db, env, code, id, body, now, players, generation, key) {
   const query=db.prepare('SELECT player,client,epoch,seen FROM avalon_voice_members WHERE room=? AND player IN (SELECT value FROM json_each(?))');
   const roster=(await query.bind(code,JSON.stringify(players.map(p=>p.id))).all()).results;
   const own = roster.find(m => m.player === id);
@@ -105,9 +105,10 @@ async function peersAndEnrollment(db, env, code, id, body, now, players) {
   if (!current || own.seen <= now - REFRESH) {
     // A heartbeat cannot bring back a tab after its newer replacement has enrolled.
     const inserted = body.join
-      ? await db.prepare('INSERT INTO avalon_voice_members(room,player,client,epoch,seen) VALUES(?,?,?,?,?) ' +
+      ? await db.prepare('INSERT INTO avalon_voice_members(room,player,client,epoch,seen) SELECT ?,?,?,?,? WHERE EXISTS (' +
+        "SELECT 1 FROM avalon_rooms WHERE code=? AND generation=? AND closed_at IS NULL AND expires_at>? AND json_extract(payload,'$.sessions.'||?||'.id')=?) " +
         'ON CONFLICT(room,player) DO UPDATE SET client=excluded.client,epoch=excluded.epoch,seen=excluded.seen')
-        .bind(code,id,body.clientId,body.epoch,now).run()
+        .bind(code,id,body.clientId,body.epoch,now,code,generation,now,key,id).run()
       : await db.prepare('UPDATE avalon_voice_members SET seen=? WHERE room=? AND player=? AND client=? AND epoch=?')
         .bind(now,code,id,body.clientId,body.epoch).run();
     if (!inserted.meta.changes) fail('ACCESS');
@@ -136,7 +137,7 @@ async function peersAndEnrollment(db, env, code, id, body, now, players) {
   return roster.filter(m => m.player !== id && m.epoch === body.epoch && m.seen > now-LEASE);
 }
 
-async function deliver(db, code, id, body, items, now) {
+async function deliver(db, code, id, body, items, now, generation, key) {
   if (!items.length) return;
   // Use one bounded statement for simultaneous ICE updates to several targets. A stale
   // instance on either side cannot send/receive after it has been replaced.
@@ -147,10 +148,12 @@ async function deliver(db, code, id, body, items, now) {
     JOIN avalon_voice_members AS dst ON dst.room=? AND dst.epoch=? AND dst.seen>?
       AND dst.player=json_extract(s.value,'$.to') AND dst.client=json_extract(s.value,'$.toClient')
     WHERE EXISTS(SELECT 1 FROM avalon_voice_members WHERE room=? AND epoch=? AND player=? AND client=?)
+    AND EXISTS (SELECT 1 FROM avalon_rooms WHERE code=? AND generation=? AND closed_at IS NULL AND expires_at>?
+      AND json_extract(payload,'$.sessions.'||?||'.id')=?)
     AND (SELECT COUNT(*) FROM (SELECT 1 FROM avalon_voice_signals WHERE room=? AND epoch=? AND source=? AND source_client=? AND expires>? LIMIT 512)) < 512
     ON CONFLICT(room,epoch,source,source_client,nonce) DO NOTHING`;
   await db.prepare(q).bind(code,body.epoch,id,body.clientId,now+SIGNAL_TTL,JSON.stringify(items),
-    code,body.epoch,now-LEASE,code,body.epoch,id,body.clientId,code,body.epoch,id,body.clientId,now).run();
+    code,body.epoch,now-LEASE,code,body.epoch,id,body.clientId,code,generation,now,key,id,code,body.epoch,id,body.clientId,now).run();
 }
 
 async function inbox(db, env, code, body, id, now) {
@@ -195,8 +198,8 @@ export async function handleVoice(db, env, code, key, body) {
     if (!eligibleVoicePeer(room,id,item.to,voice,now)) fail('ACCESS');
     if (voice.speakerId && item.kind !== 'ice' && !permitsTurnDescription(item.data,voice.canSend)) fail('ACCESS');
   }
-  const roster = await peersAndEnrollment(db,env,code,id,body,now,room.players);
-  await deliver(db,code,id,body,outgoing,now);
+  const roster = await peersAndEnrollment(db,env,code,id,body,now,room.players,row.generation,key);
+  await deliver(db,code,id,body,outgoing,now,row.generation,key);
   const {cursor,messages}=await inbox(db,env,code,body,id,now);
 
   // A sender can enroll and publish an offer after the first roster read.
@@ -213,7 +216,7 @@ export async function handleVoice(db, env, code, key, body) {
   const checked=(await db.prepare(`SELECT r.revision,m.player,m.client,m.seen
     FROM avalon_rooms r LEFT JOIN avalon_voice_members m ON m.room=r.code AND m.epoch=?
       AND ${memberFilter} AND m.seen>?
-    WHERE r.code=?`).bind(...params).all()).results;
+    WHERE r.code=? AND r.generation=? AND r.closed_at IS NULL AND r.expires_at>?`).bind(...params,row.generation,checkTime).all()).results;
   if(!checked.length) fail('ROOM_NOT_FOUND');
   const fresh=checked[0].revision!==row.revision
     ? authorized((await readRoom(db,code,checkTime)).payload,key,checkTime)
@@ -227,6 +230,9 @@ export async function handleVoice(db, env, code, key, body) {
   const response={voice:fresh.voice,peers:allowed,cursor,
     relayAllowed:env.TURN_COST_MODE==='unmetered'&&!!env.TURN_URLS&&!!env.TURN_SHARED_SECRET,
     signals:messages.filter(s=>visible.get(s.from)===s.fromClient)};
+  if(body.speaking && fresh.voice.canSend && checkTime-row.life.activityAt>=60_000 && env.recordSpeech){
+    await env.recordSpeech(row,id,checkTime);
+  }
   if (body.config) response.iceServers = await voiceIceServers(env,code,id,now);
   return response;
 }

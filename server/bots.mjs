@@ -62,7 +62,7 @@ export function advanceBots(room, now = Date.now()) {
   // actually review the same named team before the sealed vote begins.
   const botLeader = room.phase === 'propose' && bots.find(p => p.id === room.leaderId);
   if (botLeader) {
-    const v = structuredClone(viewRoom(room,botLeader.id,now));
+    const v = structuredClone(viewRoom(room,botLeader.id,now,'bot'));
     const incomplete = v.team.length !== v.questSizes[v.quest - 1];
     const planned = (!timing.drafted || incomplete) && decideBot(v,profile(botLeader));
     if (planned?.type === 'propose') {
@@ -75,7 +75,7 @@ export function advanceBots(room, now = Date.now()) {
   for (const seat of bots) {
     if (elapsed < pace * (.55 + jitter(seat.id,phaseId) * .85)) continue;
     // Strategy only receives the same serialized, per-seat payload available to a human.
-    const view = structuredClone(viewRoom(room,seat.id,now));
+    const view = structuredClone(viewRoom(room,seat.id,now,'bot'));
     const opts = profile(seat);
     const speaker = view.voice.speakerId;
     if (view.phase === 'propose' && speaker) {
@@ -171,7 +171,7 @@ function advanceImmersiveBots(room,now) {
     if (!humanQuiet || now-(lastLine?.at??room.phaseSince)<gap || timing.freeLines>=4) return false;
     const volunteers=[];
     for (const seat of seats) {
-      const view=structuredClone(viewRoom(room,seat.id,now));
+      const view=structuredClone(viewRoom(room,seat.id,now,'bot'));
       const question=recentHuman?pendingBotQuestion(view):null;
       if (question && say(view,profile(seat),'public','reply',question)) {
         ++timing.freeLines;
@@ -191,7 +191,7 @@ function advanceImmersiveBots(room,now) {
   }
   for (const seat of seats) {
     if (elapsed<pace*(.5+jitter(seat.id,phaseId)*.65)) continue;
-    const v=structuredClone(viewRoom(room,seat.id,now));
+    const v=structuredClone(viewRoom(room,seat.id,now,'bot'));
     const opts=profile(seat);
     if (['initialTeam','finalTeam'].includes(v.phase)) {
       if (v.me!==v.leaderId) continue;

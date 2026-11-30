@@ -1,10 +1,10 @@
-import {assertFreeHosting, primaryDB, guarded, sizeRoom, MAX_ROOM_BYTES, ACTIVE_ROOM_LEASE, accountStatic, authorizeOwner, ownerResources} from './resource-access.mjs';
+import {assertFreeHosting, primaryDB, guarded, sizeRoom, MAX_ROOM_BYTES, ACTIVE_ROOM_LEASE, accountStatic, authorizeOwner, ownerResources, manageOwnerRooms} from './resource-access.mjs';
 import { attachRoomChannel, roomChanged } from './room-channel.mjs';
 import { handleVoice } from './voice.mjs';
 import {advanceBots} from './bots.mjs';
-import { createRoom, joinRoom, applyAction, viewRoom, touchPlayer } from './game.mjs';
+import { createRoom, joinRoom, applyAction, viewRoom, touchPlayer, reconcileHost } from './game.mjs';
 
-const ROOM_TTL = 7 * 24 * 60 * 60 * 1000;
+import {lifecycleIndexChanges, readLifecycleRoom, newLifecycle, nextLifecycle, insertLifecycleRoom, updateLifecycleRoom, markRoomClosed, maybeSweepLifecycle, roomLifecycleView} from './lifecycle.mjs';
 const HEARTBEAT_INTERVAL = 20_000;
 const MAX_BODY = 8192;
 const MAX_ATTEMPTS = 16;
@@ -30,6 +30,7 @@ const REPLAY_WINDOW = 64;
 const ENCODER = new TextEncoder();
 
 const errorStatuses = Object.freeze({
+  REMOVED:403, ROOM_BANNED:403, IDENTITY_REQUIRED:409, HOST_TRANSFER_PENDING:409, HOST_TRANSFER_EXPIRED:409,
   ACCESS: 403, BAD_INPUT: 400, INVALID_CONFIG: 400, ROOM_FULL: 409,
   ROOM_STARTED: 409, NAME_TAKEN: 409, HOST_ONLY: 403, WRONG_PHASE: 409,
   STALE_PHASE: 409, NOT_READY: 409, NOT_LEADER: 403, ILLEGAL_TEAM: 400,
@@ -68,7 +69,7 @@ function corsHeaders(request, env) {
     ...responseHeaders,
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Avalon-Identity',
     'Access-Control-Max-Age': '600'
   };
 }
@@ -109,6 +110,37 @@ async function readJson(request, limit = MAX_BODY) {
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 const digest = async value => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', ENCODER.encode(value))));
 
+async function anonymousHash(code, identity) {
+  if (identity == null) return null; // Existing clients can still use an ordinary seat.
+  if (typeof identity !== 'string' || !/^[a-f0-9]{64}$/.test(identity)) fail('BAD_INPUT');
+  return digest('avalon-room/' + code + '/' + identity);
+}
+
+// Server-generated changes, device preferences and idempotent actions never
+// extend an idle deadline. Check the fields a repeatable user action can change.
+function activityMarker(room, player, action) {
+  switch (action.type) {
+    case 'ready': return player.ready;
+    case 'draft': return JSON.stringify(room.team);
+    case 'settings': case 'fillBots': case 'botProfile':
+      return JSON.stringify([room.settings,room.players.map(p=>[p.id,p.difficulty,p.personality])]);
+    case 'takeSeat': case 'moveSeat': case 'shuffleSeats': case 'requestSeatSwap':
+    case 'respondSeatRequest': case 'cancelSeatRequest':
+      return JSON.stringify([room.players.map(p=>[p.id,p.seat]),room.seatRequests]);
+    default: return null;
+  }
+}
+
+function hasHumanActivity(room, player, action, before) {
+  if (['leave','setPlayback','playbackAck'].includes(action.type)) return false;
+  if (action.type==='chat') {
+    const messages=action.channel==='evil'?room.evilChat:room.chat;
+    const own=messages.filter(m=>m.playerId===player.id && m.text && !m.botSpeech).slice(-4);
+    return own.length>0 && !own.slice(0,-1).some(m=>m.text===own.at(-1).text);
+  }
+  return before===null || before!==activityMarker(room,player,action);
+}
+
 async function newSeat() {
   const token = hex(crypto.getRandomValues(new Uint8Array(32)));
   return { token, key: await digest(token), id: crypto.randomUUID() };
@@ -147,36 +179,32 @@ async function prune(db, now) {
   // room's entire signaling backlog cannot be bounded by the room row count.
   await db.prepare('DELETE FROM avalon_voice_signals WHERE id IN (SELECT id FROM avalon_voice_signals WHERE expires<=? LIMIT 12)').bind(now).run();
   await db.prepare('DELETE FROM avalon_voice_members WHERE rowid IN (SELECT rowid FROM avalon_voice_members WHERE seen<=? LIMIT 8)').bind(now-600_000).run();
-  await db.prepare('DELETE FROM avalon_rooms WHERE code IN (SELECT code FROM avalon_rooms WHERE updated_at < ? LIMIT 4) '+
-    'AND NOT EXISTS (SELECT 1 FROM avalon_voice_signals WHERE room=avalon_rooms.code) '+
-    'AND NOT EXISTS (SELECT 1 FROM avalon_voice_members WHERE room=avalon_rooms.code)')
-    .bind(now - ROOM_TTL).run();
   await db.prepare('DELETE FROM avalon_limits WHERE bucket IN (SELECT bucket FROM avalon_limits WHERE expires_at < ? LIMIT 32)')
     .bind(now).run();
 }
 
-function visible(room, id, revision, now) {
+function visible(room, id, revision, now, life) {
   return {
     code: room.code,
     playerId: id,
     revision,
-    state: room.players.some(p => p.id === id) ? viewRoom(room, id, now) : null
+    state: room.players.some(p => p.id === id && !p.accessRevoked) ? {...viewRoom(room, id, now), lifecycle: {...roomLifecycleView(life,now),generation:life.generation}} : null
   };
 }
 
-async function create(db, request, body) {
+async function create(db, env, request, body, policy) {
   const now = Date.now();
   await admit(db, request, now);
   const seat = await newSeat();
+  await maybeSweepLifecycle(db,env,now);
   await prune(db, now);
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const code = newCode();
-    const room = createRoom(code, seat.id, body.name, body.settings ?? {}, now);
+    const room = createRoom(code, seat.id, body.name, body.settings ?? {}, now, await anonymousHash(code,body.identity));
     const sessions = { [seat.key]: { id: seat.id, recent: [] } };
-    const result = await db.prepare(
-      'INSERT INTO avalon_rooms(code,payload,updated_at) SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM avalon_rooms WHERE code=?) ON CONFLICT(code) DO NOTHING'
-    ).bind(code, sizeRoom({ room, sessions }).text, now,code).run();
-    if (result.meta.changes) return { ...visible(room, seat.id, 1, now), token: seat.token };
+    const life=newLifecycle(room,now,policy);
+    const result=await insertLifecycleRoom(db,{code,payload:sizeRoom({room,sessions}).text,updatedAt:now,life});
+    if (result.meta.changes) return { ...visible(room, seat.id, 1, now,life), token: seat.token };
   }
   fail('BUSY');
 }
@@ -190,6 +218,7 @@ async function roomOperation(db, env, request, code, op, body) {
   } else {
     key = await readKey(request);
   }
+  const identity=await anonymousHash(code,joining?body.identity:request.headers.get('X-Avalon-Identity'));
   if (op === 'action' && (!body.action || typeof body.action !== 'object' || Array.isArray(body.action) ||
       typeof body.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(body.requestId))) fail('BAD_INPUT');
 
@@ -198,22 +227,35 @@ async function roomOperation(db, env, request, code, op, body) {
   const maxAttempts=op==='state'?6:MAX_ATTEMPTS;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const now = Date.now();
-    const row = await db.prepare('SELECT payload,revision,updated_at FROM avalon_rooms WHERE code=? AND updated_at>=?')
-      .bind(code, now - ROOM_TTL).first();
-    if (!row) fail('ROOM_NOT_FOUND');
-    const { room, sessions } = JSON.parse(row.payload);
+    const row=await readLifecycleRoom(db,code);
+    if (!row || row.life.closedAt!=null || row.life.expiresAt<=now) {
+      if(row && row.life.closedAt==null) await maybeSweepLifecycle(db,env,now);
+      fail('ROOM_NOT_FOUND');
+    }
+    const {room,sessions,revoked=[]}=JSON.parse(row.payload);
+    let active=joining;
     const dormant=now-row.updated_at>ACTIVE_ROOM_LEASE;
     let id;
     let notifyPeers = op !== 'state';
     if (joining) {
       id = seat.id;
-      joinRoom(room, id, body.name, now);
+      if(body.generation && body.generation!==row.generation) fail('ROOM_NOT_FOUND');
+      if(room.bans?.length && !identity) fail('IDENTITY_REQUIRED');
+      reconcileHost(room,now);
+      joinRoom(room, id, body.name, now,identity);
       sessions[seat.key] = { id, recent: [] };
     } else {
       const session = sessions[key];
-      if (!session || !room.players.some(p => p.id === session.id)) fail('ACCESS');
+      if (!session || !room.players.some(p => p.id === session.id && !p.accessRevoked)) {
+        if(revoked.includes(key)) fail('REMOVED');
+        if(!room.players.length) fail('ROOM_NOT_FOUND');
+        fail('ACCESS');
+      }
       id = session.id;
       const player = room.players.find(p => p.id === id);
+      const hostChanged = reconcileHost(room,now);
+      const binding=identity && !player.identityHash;
+      if(binding) player.identityHash=identity;
       if (op === 'state') {
         // Refresh well before the 35-second online deadline, and also before a
         // short optional AI-takeover timer could mistake this seat for absent.
@@ -221,27 +263,53 @@ async function roomOperation(db, env, request, code, op, body) {
         const heartbeat=dormant||player.botControlled||player.lastSeenAt===null||now-player.lastSeenAt>=interval;
         if (heartbeat) touchPlayer(room,id,now);
         const progressed = tickOnRead(room,row.revision,now,heartbeat);
-        notifyPeers = progressed;
-        if (!heartbeat && !progressed) return visible(room,id,row.revision,now);
+        notifyPeers = progressed || hostChanged;
+        if (!heartbeat && !notifyPeers && !binding) return visible(room,id,row.revision,now,row.life);
       } else {
         if(session.recent.includes(body.requestId)){
           if(dormant && body.action.type!=='leave'){
             return guarded(db,env,'state',null,0,()=>roomOperation(db,env,request,code,'state',null));
           }
-          return visible(room,id,row.revision,now);
+          return visible(room,id,row.revision,now,row.life);
         }
         touchPlayer(room, id, now);
-        applyAction(room, id, body.action, now);
+        reconcileHost(room,now);
+        const action=body.action;
+        if(action.type==='closeRoom'){
+          if(id!==room.hostId) fail('HOST_ONLY');
+          if(!['lobby','ended'].includes(room.phase)) fail('WRONG_PHASE');
+          if(action.phaseId!==room.phaseId) fail('STALE_PHASE');
+          if(!await markRoomClosed(db,row,now,false)) continue;
+          idleChecks.delete(code);
+          await maybeSweepLifecycle(db,env,now);
+          return {code,closed:true,state:null};
+        }
+        if(action.type==='keepRoom'){
+          if(action.phaseId!==room.phaseId) fail('STALE_PHASE');
+          if(!roomLifecycleView(row.life,now).canExtend) fail('WRONG_PHASE');
+          active=true;
+        }else{
+          const before=activityMarker(room,player,action);
+          applyAction(room,id,action,now);
+          active=hasHumanActivity(room,player,action,before);
+        }
         session.recent.push(body.requestId);
         if (session.recent.length > REPLAY_WINDOW) session.recent.shift();
         // Remove credentials atomically with the seat they controlled.
         for (const [hash, record] of Object.entries(sessions)) {
-          if (!room.players.some(p => p.id === record.id)) delete sessions[hash];
+          if (!room.players.some(p => p.id===record.id && !p.accessRevoked)) {
+            if(body.action.type==='kick' && body.action.target===record.id){
+              revoked.push(hash);
+              if(revoked.length>64) revoked.shift();
+            }
+            delete sessions[hash];
+          }
         }
       }
     }
     const nextRevision = row.revision + 1;
-    const payload=sizeRoom({room,sessions},row.payload);
+    const life=nextLifecycle(row,room,now,{active});
+    const payload=sizeRoom({room,sessions,...(revoked.length?{revoked}:{})},row.payload);
     // The first reservation covers normal action writes. Reopening an old
     // room needs a bounded slot check, and large historic payloads need more
     // physical headroom. Acquire those before attempting the conditional write.
@@ -251,8 +319,7 @@ async function roomOperation(db, env, request, code, op, body) {
     const growth=op==='state'?2*payload.bytes+32768:Math.max(0,2*(payload.bytes-MAX_ROOM_BYTES));
     const commit=async()=>{
       try {
-        return await db.prepare('UPDATE avalon_rooms SET payload=?,revision=?,updated_at=? WHERE code=? AND revision=?')
-          .bind(payload.text,nextRevision,updatedAt,code,row.revision).run();
+        return await updateLifecycleRoom(db,row,{payload:payload.text,updatedAt,life,now:Date.now()});
       } catch(error) {
         if(reactivate && String(error.message).includes('QUOTA_ROOMS')){
           throw Object.assign(new Error('QUOTA_ROOM_DORMANT'),{code:'QUOTA_ROOM_DORMANT',reason:'room-capacity',resetAt:now+ACTIVE_ROOM_LEASE});
@@ -262,10 +329,11 @@ async function roomOperation(db, env, request, code, op, body) {
     };
     // Use a tombstone on the last exit. Indexed TTL pruning later clears it
     // without an unbounded cascade through a busy room's old voice signals.
-    const result=op==='state'||reactivate||growth ? await guarded(db,env,'persist',{growth,reactivate},0,commit) : await commit();
+    const result=op==='state'||reactivate||growth ? await guarded(db,env,'persist',{growth,reactivate,...lifecycleIndexChanges(row,updatedAt,life)},0,commit) : await commit();
     if (result.meta.changes) {
-      if (notifyPeers) roomChanged(code,nextRevision,room.players);
-      const view = visible(room, id, nextRevision, now);
+      if (notifyPeers) roomChanged(code,nextRevision,room.players,body?.action?.type==='kick'?'REMOVED':'ACCESS',row.generation);
+      if(op==='state' && !active) await maybeSweepLifecycle(db,env,now);
+      const view = visible(room, id, nextRevision, now,life);
       return joining ? { ...view, token: seat.token } : view;
     }
     // Concurrent commands retry against the newer authoritative state.
@@ -277,6 +345,15 @@ async function roomOperation(db, env, request, code, op, body) {
 const maintenanceAt = new WeakMap();
 function media(db,env,code,key,body,workerRequests) {
   return guarded(db,env,'voice',body,workerRequests,policy=>handleVoice(db,{...env,
+    async recordSpeech(row,id,now) {
+      // Only metadata of an authenticated, currently eligible speaker is renewed.
+      // If another request already committed activity, the revision CAS loses harmlessly.
+      const stored=JSON.parse(row.payload);
+      touchPlayer(stored.room,id,now);
+      const life=nextLifecycle(row,stored.room,now,{active:true});
+      const payload=sizeRoom(stored,row.payload);
+      await guarded(db,env,'persist',{growth:payload.bytes*2+32768,...lifecycleIndexChanges(row,now,life)},0,()=>updateLifecycleRoom(db,row,{payload:payload.text,updatedAt:now,life,now:Date.now()}));
+    },
     readInbox:read=>guarded(db,env,'voice-inbox',null,0,read),
     TURN_COST_MODE:policy.pauseRelay||policy.disableOptional?'off':env.TURN_COST_MODE,
     async maintainVoice(sweep) {
@@ -292,9 +369,9 @@ export function connectRoomChannel(socket, request, env, code) {
   corsHeaders(request,env);
   assertFreeHosting(env);
   const db=primaryDB(env);
-  const headers = token => new Request(request.url,{headers:{Authorization:'Bearer '+token}});
+  const headers = (token,identity) => new Request(request.url,{headers:{Authorization:'Bearer '+token,...(identity?{'X-Avalon-Identity':identity}:{})}});
   attachRoomChannel(socket,code,
-    token => guarded(db,env,'state',null,0,()=>roomOperation(db,env,headers(token),code,'state',null),true),
+    (token,identity) => guarded(db,env,'state',null,0,()=>roomOperation(db,env,headers(token,identity),code,'state',null),true),
     async (token,body) => media(db,env,code,await readKey(headers(token)),body,0));
 }
 
@@ -314,6 +391,17 @@ export async function handleApi(request, env) {
       return new Response(null, { status: 204, headers });
     }
     const path = new URL(request.url).pathname;
+    if(path==='/api/admin/rooms'){
+      await authorizeOwner(request,env);
+      if(request.method!=='POST')fail('METHOD');
+      const command=await readJson(request,512);
+      metered=true;
+      const result=await manageOwnerRooms(env,command);
+      if(command.action==='close' && result.closed){
+        idleChecks.delete(command.code);
+      }
+      return json(result,headers);
+    }
     if(path==='/api/admin/resources'){
       await authorizeOwner(request,env);
       if(!['GET','PATCH'].includes(request.method))fail('METHOD');
@@ -342,10 +430,10 @@ export async function handleApi(request, env) {
       const key=await readKey(request);
       metered=true;return json(await media(db,env,match[1],key,body,1),headers);
     }
-    const kind=op==='action' && ['start','rematch'].includes(body?.action?.type)?'start':op;
+    const kind=op==='action' && ['start','rematch','keepRoom'].includes(body?.action?.type)?'start':op;
     metered=true;
-    const output=await guarded(db,env,kind,body,1,()=>op==='create'
-      ? create(db,request,body) : roomOperation(db,env,request,match[1],op,body),true);
+    const output=await guarded(db,env,kind,body,1,policy=>op==='create'
+      ? create(db,env,request,body,policy) : roomOperation(db,env,request,match[1],op,body),true);
     return json(output, headers, op === 'create' ? 201 : 200);
   } catch (error) {
     if(!metered)await accountStatic(env);

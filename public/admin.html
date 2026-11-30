@@ -4,6 +4,14 @@
 <article><h1 data-label="title"></h1><form id="owner-login"><label for="owner-token" data-label="key"></label><input id="owner-token" type="password" required maxlength="512" autocomplete="off" spellcheck="false"><button type="submit" data-label="signIn"></button></form><p id="feedback" role="status"></p>
 <main id="quota-dashboard" hidden><div class="heading"><h2 data-label="overview"></h2><div><button id="watch-usage" type="button" aria-pressed="false"></button> <button id="refresh-usage" data-label="refresh"></button> <button id="logout" data-label="logout"></button></div></div>
 <div id="stage" data-quota-stage=""></div><p id="mode"></p><div id="activity"></div>
+<section id="room-management" aria-labelledby="lifecycle-title">
+<div class="heading"><h2 id="lifecycle-title" data-label="lifecycleTitle"></h2><button id="sweep-rooms" type="button" data-label="sweepRooms"></button></div>
+<dl id="room-counts"></dl><p id="room-summary" role="status"></p>
+<div class="scroll"><table id="room-table"><thead><tr id="room-columns"></tr></thead><tbody id="room-rows"></tbody></table></div>
+<p id="room-result" role="status"></p>
+<details id="room-settings"><summary data-label="roomSettings"></summary><p data-label="settingsScope"></p><form id="lifecycle-policy">
+<div id="lifecycle-inputs"></div><button type="submit" data-label="save"></button></form></details>
+</section>
 <h2 data-label="limits"></h2><p data-label="limitsNote"></p><div class="scroll"><table><thead><tr id="columns"></tr></thead><tbody id="usage"></tbody></table></div>
 <h2 data-label="controls"></h2><form id="policy"><div class="checks">
 <label><input type="checkbox" id="pause-create"><span data-label="pauseCreate"></span></label>

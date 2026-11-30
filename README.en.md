@@ -10,6 +10,8 @@ A table has five to ten seats. Play with friends on separate devices or fill ope
 
 [Verification records and screenshots by release](docs/test-results.md)
 
+[V6 room controls, expiry rules and screenshots](docs/V6.md)
+
 ## Choose a table
 
 | Home screen action | How to play |
