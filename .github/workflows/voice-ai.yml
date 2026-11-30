@@ -72,7 +72,22 @@ jobs:
             local)
               node server/local.mjs --port 8787 > "$RUNNER_TEMP/game.log" 2>&1 &
               game_pid=$!
-              trap 'kill "$game_pid" 2>/dev/null || true' EXIT
+              finish_local_server() {
+                status=$?
+                if ((status != 0)); then
+                  if kill -0 "$game_pid" 2>/dev/null; then
+                    curl --silent --max-time 3 --output /dev/null --write-out 'Test server health: HTTP %{http_code}\n' http://127.0.0.1:8787/ || true
+                  else
+                    server_exit=0
+                    wait "$game_pid" || server_exit=$?
+                    echo "Test server stopped with code $server_exit"
+                  fi
+                  # Print error types only. Never print request bodies or headers.
+                  grep -Eo 'ERR_[A-Z_]+|ECONNRESET|EPIPE|ENOMEM|Unhandled [Ee]rror|[A-Za-z]+Error:' "$RUNNER_TEMP/game.log" | sort | uniq -c || true
+                fi
+                kill "$game_pid" 2>/dev/null || true
+              }
+              trap finish_local_server EXIT
               GAME_URL=http://127.0.0.1:8787/
               ;;
             live-pages) GAME_URL=https://fhw0914.github.io/Avalon/ ;;

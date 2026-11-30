@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {audioStats,candidateMessage,directIceServers,hasRelay,matchesIceDescription,pendingOfferForRetry,splitRejectedSignals,preferMixedOutput,routeRemoteAudio,speakerCheckSound} from '../public/voice-media.js';
+import {audioStats,candidateMessage,directIceServers,hasRelay,matchesIceDescription,pendingOfferForRetry,splitRejectedSignals,routeRemoteAudio,speakerCheckSound} from '../public/voice-media.js';
 
 function output() {
   const audio={dataset:{},muted:true,volume:1};
@@ -11,7 +11,7 @@ function output() {
 
 test('native playback remains audible even if a remote analyser exists and the audio context has been interrupted',()=>{
   const {peer,ctx}=output();
-  for(const state of ['running','suspended','interrupted']){
+  for(const state of ['suspended','interrupted']){
     ctx.state=state;
     assert.equal(routeRemoteAudio(peer,1,ctx),'native');assert.equal(peer.audio.muted,false);assert.equal(peer.graph.gain,null);
     assert.equal(routeRemoteAudio(peer,.4,ctx),'native');assert.equal(peer.audio.volume,.4);
@@ -65,21 +65,24 @@ test('speaker check provides a local mono PCM WAV for native output without an A
 
 test('explicit compatibility mix uses one shared destination and returns to native output when interrupted',()=>{
   const {peer,ctx}=output();
-  assert.equal(routeRemoteAudio(peer,.8,ctx,true),'webaudio');
+  assert.equal(routeRemoteAudio(peer,.8,ctx,'mixed'),'webaudio');
   assert.equal(peer.audio.muted,true);assert.equal(peer.graph.gain.gain.value,.8);
   ctx.state='interrupted';
-  assert.equal(routeRemoteAudio(peer,.8,ctx,true),'native');
+  assert.equal(routeRemoteAudio(peer,.8,ctx,'mixed'),'native');
   assert.equal(peer.audio.muted,false);assert.equal(peer.graph.gain.gain.value,0);
   ctx.state='running';
-  assert.equal(routeRemoteAudio(peer,0,ctx,true),'muted');assert.equal(peer.graph.gain.gain.value,0);
+  assert.equal(routeRemoteAudio(peer,0,ctx,'mixed'),'muted');assert.equal(peer.graph.gain.gain.value,0);
 });
 
-test('automatic output mixes multiple incoming talkers and rescues a stalled solitary native element',()=>{
-  assert.equal(preferMixedOutput('auto',1,false),false);
-  assert.equal(preferMixedOutput('auto',2,false),true);
-  assert.equal(preferMixedOutput('auto',1,true),true);
-  assert.equal(preferMixedOutput('mixed',1,false),true);
-  assert.equal(preferMixedOutput('native',3,true),false);
+test('one apparently healthy native remote player still uses an unlocked mixer until the user selects native output',()=>{
+  const {peer,ctx}=output();
+  Object.assign(peer.audio,{paused:false,readyState:3});
+  assert.equal(routeRemoteAudio(peer,.7,ctx),'webaudio');
+  assert.equal(peer.audio.muted,true);assert.equal(peer.graph.gain.gain.value,.7);
+  assert.equal(routeRemoteAudio(peer,.7,ctx,'native'),'native');
+  assert.equal(peer.audio.muted,false);assert.equal(peer.graph.gain.gain.value,0);
+  peer.graph=null;
+  assert.equal(routeRemoteAudio(peer,.7,ctx),'native');
 });
 
 test('an unanswered offer may be retransmitted with its gathered ICE, only while it is locally outstanding',()=>{
