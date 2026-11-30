@@ -1,10 +1,6 @@
 // The analyser taps the remote MediaStream independently. Exactly one path is
 // audible: the native inline media element, or a running Web Audio output gain.
-export function preferMixedOutput(mode, remoteSources, stalled) {
-  return mode === 'mixed' || mode !== 'native' && (remoteSources > 1 || stalled);
-}
-
-export function routeRemoteAudio(peer, volume, context, preferMix = false) {
+export function routeRemoteAudio(peer, volume, context, mode = 'auto') {
   const audio = peer.audio;
   if (!audio) return;
   const gain = peer.graph?.gain;
@@ -15,7 +11,7 @@ export function routeRemoteAudio(peer, volume, context, preferMix = false) {
     try { audio.volume = volume; adjustable = volume === 1 || Math.abs(audio.volume - volume) < .01; } catch { /* OS controls volume */ }
     const native = !peer.nativeBlocked && adjustable;
     const canMix = context?.state === 'running' && !!peer.graph;
-    if (native && !(preferMix && canMix)) {
+    if (native && (mode === 'native' || !canMix)) {
       audio.muted = false;
       route = 'native';
     } else if (canMix) {
