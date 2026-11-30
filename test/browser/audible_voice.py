@@ -170,9 +170,9 @@ async def run(url,mode,directory):
                     state=await await_phase(host,'initialTeam')
                     team=[p['id'] for p in state['players'][:state['questSizes'][state['quest']-1]]]
                     leader_index=next(p.index for p in group if p.pid==state['leaderId'])
-                    if not attempt:
+                    if not attempt or mode=='sequential':
                         wanted=all_senders if mode=='free' else ({leader_index}&all_senders)
-                        await heard(wanted,mode+' initial proposal')
+                        await heard(wanted,f'{mode} initial proposal led by device {leader_index}')
                     state=await submit(group,state,'initialTeam',team)
                     if mode=='sequential':
                         for idx,pid in enumerate(state['discussion']['order'][:-1]):
@@ -180,6 +180,8 @@ async def run(url,mode,directory):
                             if not attempt:
                                 await heard({current.index}&all_senders,'strict speaker '+str(current.index+1))
                             state=await current.act('endVoiceTurn',state,epoch=state['voice']['epoch'])
+                        if not attempt:
+                            await heard({leader_index}&all_senders,'strict final leader summary')
                     elif not attempt:
                         await heard(all_senders,'free discussion: simultaneous senders are audible at each speaker')
                     state=await submit(group,state,'finalTeam',team)

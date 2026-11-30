@@ -406,3 +406,24 @@ test('a replaced recipient registration cannot receive an offer that was already
   assert.equal(replaced,true);assert.equal(response.error,'ACCESS');
   assert.deepEqual((await l.voice(nextTab)).signals,[]);
 });
+
+test('strict Firefox and WebKit descriptions authorize only the effective direction of their single audio section',async t=>{
+  const l=lab(t),seats=await l.room(5),[speaker,listener]=seats;
+  await l.stage(seats,'initialTeam',room=>{room.leaderId=speaker.playerId;room.settings.voiceMode='sequential';});
+  await Promise.all([l.voice(speaker,{},true),l.voice(listener,{},true)]);
+  const description=(session=[],media=[])=>['v=0','o=- 126 2 IN IP4 127.0.0.1','s=-','t=0 0',
+    ...session.map(v=>'a='+v),'m=audio 9 UDP/TLS/RTP/SAVPF 111','a=mid:0',...media.map(v=>'a='+v),''].join('\r\n');
+  const send=(from,to,kind,data)=>l.voice(from,{signals:[signal(to,{kind,data})]});
+  for(const [from,to,allowed,wrong] of [[listener,speaker,'recvonly','sendonly'],[speaker,listener,'sendonly','recvonly']]){
+    for(const kind of ['offer','answer']){
+      // Firefox includes a session default, WebKit can use a media directive alone.
+      for(const data of [description(['sendrecv'],[allowed]),description([],[allowed]),description([allowed]),description(['sendrecv'],['inactive'])])
+        assert.equal((await send(from,to,kind,data)).status,200);
+      for(const data of [description([allowed],[wrong]),description([allowed],['sendrecv']),description(),
+        description(['inactive',allowed],[allowed]),description(['sendrecv'],[allowed,wrong]),description([],[allowed,allowed])])
+        assert.equal((await send(from,to,kind,data)).error,'ACCESS');
+      const extra=description(['sendrecv'],[allowed])+'m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n';
+      assert.equal((await send(from,to,kind,extra)).error,'BAD_INPUT');
+    }
+  }
+});

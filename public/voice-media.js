@@ -100,3 +100,22 @@ export function speakerCheckSound() {
   }
   return wav;
 }
+
+export function pendingOfferForRetry(pc) {
+  const offer=pc.localDescription;
+  return pc.signalingState==='have-local-offer' && offer?.type==='offer' ? offer.sdp : null;
+}
+
+// A signal POST is atomic. Retry separately by recipient first, then by
+// description vs candidate group. Never loop on a group already isolated.
+export function splitRejectedSignals(batch) {
+  const partition=key=>{
+    const groups=new Map();
+    for(const signal of batch){const k=key(signal);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(signal);}
+    return [...groups.values()];
+  };
+  const peers=partition(s=>s.to);
+  if(peers.length>1)return peers;
+  const types=partition(s=>s.kind==='ice'?'ice':'sdp');
+  return types.length>1?types:[];
+}

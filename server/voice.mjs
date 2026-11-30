@@ -26,10 +26,26 @@ function validateSignal(item) {
     check(d.sdpMLineIndex == null || d.sdpMLineIndex === 0);
   } else {
     check(['offer','answer'].includes(item.kind) && typeof item.data === 'string' &&
-      item.data.length <= 32_768 && /^v=0\r?\n/.test(item.data));
+      item.data.length <= 32_768 && /^v=0\r?\n/.test(item.data) && !/\r(?!\n)|\0/.test(item.data));
     const media = item.data.split(/\r?\n/).filter(line => /^m=/i.test(line));
     check(media.length === 1 && /^m=audio\s/.test(media[0]));
   }
+}
+
+function permitsTurnDescription(sdp,canSend) {
+  // RFC 8866 §6.7: the audio section overrides the session default. validateSignal
+  // has already restricted this description to exactly one audio media section.
+  const direction={session:null,audio:null};
+  let scope='session';
+  for(const line of sdp.split(/\r?\n/)){
+    if(/^m=/i.test(line)){scope='audio';continue;}
+    const attribute=/^a=(sendrecv|sendonly|recvonly|inactive)$/i.exec(line);
+    if(!attribute)continue;
+    if(direction[scope]!==null)return false;
+    direction[scope]=attribute[1].toLowerCase();
+  }
+  const effective=direction.audio??direction.session??'sendrecv';
+  return effective==='inactive'||effective===(canSend?'sendonly':'recvonly');
 }
 
 function validateRequest(body) {
@@ -177,14 +193,7 @@ export async function handleVoice(db, env, code, key, body) {
   const outgoing = body.signals ?? [];
   for (const item of outgoing) {
     if (!eligibleVoicePeer(room,id,item.to,voice,now)) fail('ACCESS');
-    if (voice.speakerId && item.kind !== 'ice') {
-      // Require an unambiguous one-way grant in both peers' descriptions. SDP
-      // without a direction defaults to sendrecv; a media directive can also
-      // override a session-level one. Reject contradictory declarations.
-      const directions = item.data.split(/\r?\n/).filter(line => /^a=(sendrecv|sendonly|recvonly|inactive)$/i.test(line));
-      const permitted = voice.canSend ? 'a=sendonly' : 'a=recvonly';
-      if (!directions.length || !directions.every(line=>[permitted,'a=inactive'].includes(line.toLowerCase()))) fail('ACCESS');
-    }
+    if (voice.speakerId && item.kind !== 'ice' && !permitsTurnDescription(item.data,voice.canSend)) fail('ACCESS');
   }
   const roster = await peersAndEnrollment(db,env,code,id,body,now,room.players);
   await deliver(db,code,id,body,outgoing,now);

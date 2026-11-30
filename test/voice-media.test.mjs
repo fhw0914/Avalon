@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {audioStats,candidateMessage,directIceServers,hasRelay,matchesIceDescription,preferMixedOutput,routeRemoteAudio,speakerCheckSound} from '../public/voice-media.js';
+import {audioStats,candidateMessage,directIceServers,hasRelay,matchesIceDescription,pendingOfferForRetry,splitRejectedSignals,preferMixedOutput,routeRemoteAudio,speakerCheckSound} from '../public/voice-media.js';
 
 function output() {
   const audio={dataset:{},muted:true,volume:1};
@@ -80,4 +80,17 @@ test('automatic output mixes multiple incoming talkers and rescues a stalled sol
   assert.equal(preferMixedOutput('auto',1,true),true);
   assert.equal(preferMixedOutput('mixed',1,false),true);
   assert.equal(preferMixedOutput('native',3,true),false);
+});
+
+test('an unanswered offer may be retransmitted with its gathered ICE, only while it is locally outstanding',()=>{
+  const pc={signalingState:'have-local-offer',localDescription:{type:'offer',sdp:'m=audio 9 RTP/AVP 0\r\na=candidate:recent'}};
+  assert.equal(pendingOfferForRetry(pc),pc.localDescription.sdp);
+  pc.signalingState='stable';assert.equal(pendingOfferForRetry(pc),null);
+  pc.signalingState='have-local-offer';pc.localDescription={type:'answer',sdp:'other'};assert.equal(pendingOfferForRetry(pc),null);
+});
+test('isolating a rejected batch keeps unrelated offers, and a single rejected group has no automatic replay',()=>{
+  const a={to:'a',kind:'offer'},b={to:'b',kind:'answer'},i={to:'a',kind:'ice'},j={to:'a',kind:'ice'};
+  assert.deepEqual(splitRejectedSignals([a,i,b,j]),[[a,i,j],[b]]);
+  assert.deepEqual(splitRejectedSignals([a,i,j]),[[a],[i,j]]);
+  assert.deepEqual(splitRejectedSignals([i,j]),[]);assert.deepEqual(splitRejectedSignals([b]),[]);
 });

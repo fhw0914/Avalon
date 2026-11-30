@@ -1,5 +1,5 @@
 import {canListen as fresh, speakerAllowed, transceiverDirection, channelLabel} from './voice-policy.js';
-import {preferMixedOutput,routeRemoteAudio,candidateMessage,matchesIceDescription,audioStats,hasRelay,directIceServers,speakerCheckSound} from './voice-media.js';
+import {pendingOfferForRetry,splitRejectedSignals,preferMixedOutput,routeRemoteAudio,candidateMessage,matchesIceDescription,audioStats,hasRelay,directIceServers,speakerCheckSound} from './voice-media.js';
 // The authenticated signaling service decides who may share a connection. Audio
 // travels directly through WebRTC (or a configured relay), never via room chat.
 const strings = {
@@ -29,6 +29,7 @@ const strings = {
   routeNative:['原生播放器','Inline player'],routeGraph:['Web Audio 输出','Web Audio output'],routeMuted:['已静音','Muted'],routeBlocked:['需要恢复播放','Playback needs attention'],routeNone:['等待音轨','Waiting for track'],playing:['播放中','Playing'],paused:['暂停','Paused'],
   outputHelp:['请检查系统音量、静音和蓝牙耳机/扬声器输出。锁屏后返回若无声，可点击恢复播放。','Check system volume and the selected speaker or Bluetooth headset. If returning from a locked screen is silent, tap Enable playback.'],
   noRelay:['直连未建立，当前没有中继。请尝试其他网络后重新连接；也可以使用文字。','Direct connection failed and no relay is available. Try another network, then reconnect, or use chat.'],
+  signalError:['部分语音连接协商失败，可在连接诊断中重新连接。','A peer could not negotiate audio. Reconnect from voice settings.'],
   quotaStop:['免费额度保护已暂停语音。','Voice is paused by the free-service limit.'],
   privacyStatus: ['设备与连接','Devices and connection'], localMixer: ['玩家音量','Player volume'],
   stopped: ['麦克风关闭','Mic off'], pendingMic: ['发言权恢复后可开麦','Mic paused by the game'],
@@ -119,7 +120,7 @@ class VoiceRoom {
   constructor(code,me){
     this.code=code;this.me=me;this.peers=new Map();this.volumes=new Map();this.audioPool=[];this.humanSpeaking=false;
     this.outputMode='auto';this.devices=[];this.device='';this.speakerMuted=false;this.expanded=false;
-    this.clientId='';this.epoch='';this.cursor=0;this.outbox=[];this.generation=0;
+    this.clientId='';this.epoch='';this.cursor=0;this.outbox=[];this.signalRetries=[];this.generation=0;
     this.iceServers=[];this.lastSync=0;this.needJoin=true;this.permission='unknown';
     this.joined=false;this.testing=false;this.busyMic=false;this.micSeq=0;
     this.autoResume=false;this.micIntent=false;this.micGranted=false;this.pendingEpoch='';
@@ -523,7 +524,7 @@ class VoiceRoom {
     clearTimeout(this.pollTimer);this.pollTimer=null;
     this.stopInput();
     for(const id of [...this.peers.keys()])this.drop(id);
-    this.outbox=[];this.lastSpeechAt=0;this.publishSpeaking(false);this.diagRows?.replaceChildren();
+    this.outbox=[];this.signalRetries=[];this.verifySignalSeat=false;this.lastSpeechAt=0;this.publishSpeaking(false);this.diagRows?.replaceChildren();
   }
   pauseQuota(resetAt){
     this.quotaBlocked=Number(resetAt)>Date.now()?Number(resetAt):Infinity;
@@ -553,7 +554,14 @@ class VoiceRoom {
     if(this.quotaBlocked||!this.joined||!fresh(this.policy)||this.inFlight||this.context.offline||this.expiredEpoch===this.epoch||this.handoffEpoch===this.epoch)return;
     const generation=this.generation;
     this.inFlight={generation};
-    const batch=this.outbox.slice(0,30);
+    let batch=[];
+    if(!this.verifySignalSeat){
+      while(this.signalRetries.length&&!batch.length){
+        batch=this.signalRetries.shift().filter(s=>this.outbox.includes(s));
+      }
+      if(!batch.length)batch=this.outbox.slice(0,30);
+    }
+    this.verifySignalSeat=false;
     let pause=1000;
     try{
       const response=await this.post({join:this.needJoin,config:this.needJoin,after:this.cursor,signals:batch});
@@ -589,9 +597,22 @@ class VoiceRoom {
       if(generation!==this.generation)return;
       if(['QUOTA_STOPPED','QUOTA_OPTIONAL'].includes(e.message)){
         this.pauseQuota(e.resetAt);
+      }else if(batch.length&&['ACCESS','BAD_INPUT'].includes(e.message)){
+        const groups=splitRejectedSignals(batch);
+        if(groups.length)this.signalRetries.unshift(...groups);
+        else{
+          const rejected=new Set(batch);
+          this.outbox=this.outbox.filter(s=>!rejected.has(s));
+          for(const signal of batch)if(signal.kind!=='ice'){
+            const peer=this.peers.get(signal.to);
+            if(peer?.clientId===signal.toClient){peer.exhausted=true;this.error='signalError';}
+          }
+        }
+        // Refresh membership before trying isolated groups. A displaced seat
+        // then receives one empty-poll rejection and stops immediately.
+        this.verifySignalSeat=e.message==='ACCESS';pause=150;
       }else if(e.message==='ACCESS'){
-        if(batch.length){this.outbox=[];pause=100;}
-        else {this.exit();this.error='moved';}
+        this.exit();this.error='moved';
       }else if(e.message==='STALE_PHASE'){
         this.expiredEpoch=this.epoch;this.clearMedia();this.lastSync=0;this.networkLost=true;this.context.refresh();
       }else{
@@ -641,12 +662,16 @@ class VoiceRoom {
     if(!peer.checkAfter)peer.checkAfter=now+(failed?0:4000);
     if(now<peer.checkAfter || peer.exhausted)return;
     if(!peer.offerer){peer.checkAfter=now+15000;return;}
-    if(peer.restartCount>=2||pc.signalingState!=='stable'){
+    if(peer.offering)return;
+    const pending=pendingOfferForRetry(pc);
+    if(peer.restartCount>=2||(!pending&&pc.signalingState!=='stable')){
       peer.exhausted=true;this.paint();return;
     }
-    if(peer.offering)return;
-    peer.restartCount++;peer.checkAfter=now+14000;this.negotiateUntil=now+7000;
-    this.offer(peer,true);
+    peer.restartCount++;peer.checkAfter=now+13000;this.negotiateUntil=now+7000;
+    // An unanswered offer cannot be replaced by createOffer(iceRestart).
+    // The current local SDP also contains candidates gathered after first send.
+    if(pending)this.enqueue(peer,'offer',pending);
+    else this.offer(peer,true);
   }
   async offer(peer,restart){
     if(peer.offering||peer.pc.signalingState!=='stable')return;
@@ -668,7 +693,7 @@ class VoiceRoom {
         else if(peer.queue.length<80)peer.queue.push(msg.data);
         return;
       }
-      if(msg.kind==='offer'&&peer.offerer||msg.kind==='answer'&&!peer.offerer)return;
+      if(msg.kind==='offer'&&peer.offerer||msg.kind==='answer'&&(!peer.offerer||pc.signalingState!=='have-local-offer'))return;
       await pc.setRemoteDescription({type:msg.kind,sdp:msg.data});
       if(this.peers.get(peer.id)!==peer)return;
       for(const c of peer.queue.splice(0)){
