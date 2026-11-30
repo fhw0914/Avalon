@@ -1,0 +1,33 @@
+.ap-dialog,.ap-group,.ap-panel{
+  --ap-fg:var(--v8-ink,#f2e8cd);
+  --ap-muted:var(--v8-muted,#c5c0b0);
+  --ap-border:var(--v8-edge,#6d634f);
+  --ap-focus:var(--v8-gold,#efc879);
+  --ap-tile:var(--v8-panel,#22251f);
+}
+dialog.ap-dialog{width:min(44rem,calc(100% - 24px));max-width:calc(100vw - 24px);max-height:min(92dvh,48rem);margin:auto;padding:0;color:var(--ap-fg);border:1px solid var(--ap-border);border-radius:8px;background:var(--v8-shadow,#1d211c);overflow:hidden}
+dialog.ap-dialog[open]{display:flex;flex-direction:column}
+.ap-dialog::backdrop{background:#090c09ba}
+.ap-dialog>header{display:flex;align-items:center;justify-content:space-between;padding:11px 16px;border-bottom:1px solid var(--ap-border)}
+.ap-dialog h2{font:600 1.25rem/1.3 Georgia,'Times New Roman',serif;margin:0}
+.ap-dialog .rt-dialog-body{min-height:0;overflow-y:auto;padding:13px 16px 16px;overscroll-behavior:contain}
+.ap-group>summary{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:650;color:var(--ap-fg);padding:6px 0;list-style:none}.ap-group>summary::-webkit-details-marker{display:none}
+.ap-group>summary>small{color:var(--ap-muted);margin-left:auto;font-size:.81rem;font-weight:400}.ap-group>summary::after{content:"";width:7px;height:7px;border-right:1.5px solid;border-bottom:1.5px solid;transform:rotate(45deg);margin:0 4px 4px 1px}.ap-group[open]>summary::after{transform:rotate(225deg);margin-bottom:-4px}
+.ap-group[open] .ap-panel{padding-top:10px}
+.ap-section{padding:0;margin:0;border:0;min-width:0}
+.ap-section+.ap-section{margin-top:16px;padding-top:9px;border-top:1px solid var(--ap-border)}
+.ap-section legend{padding:0 8px 5px 0;color:var(--ap-fg);font-weight:600;font-size:.95rem}
+.ap-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:7px}
+.ap-choice{display:grid;grid-template-rows:auto auto 1fr;gap:3px;min-width:0;padding:4px 4px 8px;background:var(--ap-tile);color:var(--ap-fg);border:1px solid var(--ap-border);border-radius:5px;text-align:left;cursor:pointer}
+.ap-choice[aria-pressed=true]{border-color:var(--ap-focus);box-shadow:inset 0 0 0 1px var(--ap-focus)}
+.ap-thumb{height:43px;border-radius:2px;position:relative;overflow:hidden;display:block;background:#292d25}
+.ap-thumb img{width:100%;height:100%;object-fit:cover}.ap-thumb[data-ap-thumb=arena]{background:radial-gradient(ellipse at 53% 95%,#2b343b 0 49%,#806e4e 50%,#22282c 54% 57%,#10171b 61%),linear-gradient(#39404a,#12171b)}
+.ap-choice[aria-pressed=true] .ap-thumb i{position:absolute;top:4px;right:4px;display:grid;place-items:center;width:15px;height:15px;border-radius:100%;background:#f0cf8c;color:#272218}
+.ap-choice[aria-pressed=true] .ap-thumb i::after{content:"";width:4px;height:8px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg) translate(-1px,-1px)}
+.ap-name,.ap-choice small{padding-inline:3px;overflow-wrap:anywhere}.ap-name{font-size:.87rem;font-weight:600}.ap-choice small{font-size:.77rem;color:var(--ap-muted);line-height:1.28}
+.ap-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 12px}
+.ap-field{display:grid;gap:3px;font-size:.88rem;color:var(--ap-muted)}.ap-field select{width:100%;max-width:100%;min-width:0;font:inherit;min-height:34px;border:1px solid var(--ap-border);border-radius:4px;background:#252822;color:var(--ap-fg);padding:4px 8px}
+.ap-toggle{display:flex;align-items:center;gap:8px;min-height:32px;color:var(--ap-fg);font-size:.91rem;cursor:pointer}.ap-toggle input{width:16px;height:16px;accent-color:var(--ap-focus)}
+.ap-reset{margin-top:16px;min-height:34px}.ap-panel :focus-visible,.ap-group>summary:focus-visible{outline:2px solid var(--ap-focus);outline-offset:2px}
+html[data-contrast=high] .ap-panel{--ap-fg:#fff;--ap-muted:#eef1ea;--ap-border:#a7afa4;--ap-focus:#ffe489;--ap-tile:#101410}
+@media(max-width:440px){.ap-choices{grid-template-columns:repeat(2,minmax(0,1fr))}.ap-thumb{height:40px}.ap-fields{column-gap:8px}.ap-name{font-size:.91rem}.ap-group>summary{flex-wrap:wrap}.ap-group>summary>small{max-width:48%;overflow-wrap:anywhere}}

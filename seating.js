@@ -38,9 +38,10 @@ export function lobbySeat(s,p,n,geometry,classes,status) {
   const name=p?playerName(s,p.id):'';
   const manage=canManagePlayer(s,p);
   const label=manage?t('managePlayer',{name}):own?status:p?text(s,p.isBot?'swapBot':'swapHuman',{name})+' · '+t(p.ready?'ready':'notReady'):text(s,'take',{n});
+  const hostLabel=!own && p?.id===v.hostId ? ' · '+t('host') : '';
   const disabled=!own&&!manage&&myRequest(s)?' disabled':'';
   const identity=' data-seat-occupant="'+esc(p?.id||'')+'"';
-  const title=' aria-label="'+esc(label)+'" title="'+esc(label)+'"';
+  const title=' aria-label="'+esc(label+hostLabel)+'" title="'+esc(label+hostLabel)+'"';
   const plaque='<button type="button" data-lobby-plaque="'+n+'" tabindex="-1" aria-hidden="true" class="rt-seat-plaque rt-seat-number '+classes+'" data-plaque-seat="'+n+'"'+geometry+identity+disabled+'><span>'+n+'</span></button>';
   const target='data-lobby-seat="'+n+'"'+identity+title+disabled;
   if(!p)return plaque+'<button type="button" class="rt-seat empty" data-seat-number="'+n+'" '+target+geometry+'><span class="rt-empty-name">'+esc(t('empty'))+'</span></button>';
