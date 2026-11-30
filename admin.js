@@ -3,6 +3,14 @@ const $=id=>document.getElementById(id);
 const pairs={
 watch:['开启本页额度提醒','Monitor quota in this tab'],watchOff:['关闭额度提醒','Stop monitoring'],alert:['阿瓦隆免费额度提醒','Avalon free quota alert'],
  repoRefresh:['查询本仓库的公开用量记录','Check public repository activity'],runs:['本月工作流运行次数','Workflow runs this UTC month'],artifacts:['当前可见的 Actions 制品数','Visible Actions artifacts'],bytes:['本页未过期制品合计（最多 100 项）','Unexpired artifact bytes on this page (up to 100)'],repoWarning:['此统计不包含其他仓库、账单金额或 Pages 的实际带宽。','Billing totals, other repositories and actual Pages bandwidth are unavailable here.'],
+ lifecycleTitle:['房间管理','Room management'],roomSettings:['房间回收设置','Room expiry settings'],
+ settingsScope:['回收时间适用于新建房间。房间数量上限立即限制新建操作。','Expiry times apply to newly created rooms. The room limit applies to new admissions immediately.'],
+ total:['待回收及在用房间','Active or awaiting expiry'],playing:['游戏中','In play'],lobby:['等待大厅','Lobby'],ended:['已结束','Finished'],empty:['无人在线','Empty'],idle:['闲置','Idle'],expiring:['已到期或五分钟内到期','Overdue or due in 5 min'],reclaimedToday:['今日自动回收（UTC）','Reclaimed today (UTC)'],
+ roomCode:['房间号','Room'],phase:['阶段','Phase'],createdAt:['创建时间','Created'],lastActivityAt:['最后有效活动','Last activity'],expiresAt:['预计关闭时间','Projected expiry'],manage:['管理','Manage'],game:['游戏中','In play'],
+ closeRoom:['关闭','Close'],sweepRooms:['清理已过期房间','Clean expired rooms'],confirmSweep:['清理一批已过期房间？此操作无法撤销。','Clean one batch of expired rooms? This cannot be undone.'],
+ truncated:['仅显示前 128 个房间。','Showing the first 128 rooms.'],noRooms:['当前没有房间。','No rooms.'],unavailableStats:['剩余额度不足或托管未核实，暂时无法读取房间统计。','Room statistics are unavailable with the current quota or hosting status.'],
+ emptyMinutes:['空房回收（分钟）','Empty timeout (min)'],idleMinutes:['闲置提醒或回收（分钟）','Idle warning or expiry (min)'],gameIdleMinutes:['对局闲置回收（分钟）','In-game idle expiry (min)'],lobbyMaxMinutes:['未开局最长存续（分钟）','Unstarted lobby lifetime (min)'],maxMinutes:['最长存续（分钟）','Maximum lifetime (min)'],maxStoredRooms:['最多保留房间数','Maximum stored rooms'],
+ staleRoom:['房间已关闭或已更换，请刷新列表。','Room closed or replaced. Refresh the list.'],quotaPaused:['剩余额度不足，已暂停清理。','Cleanup paused to stay within quota.'],
  title:['网站资源管理','Site resources'], key:['所有者访问密钥','Owner access key'],signIn:['打开管理后台','Open dashboard'],
  overview:['联机状态','Multiplayer status'],refresh:['刷新用量','Refresh usage'],logout:['退出','Sign out'],controls:['保护设置','Protection settings'],
  limits:['免费资源','Free resources'],limitsNote:['项目按操作预留资源。预留量可能高于实际使用量。外部账户没有接入账单数据。','This project reserves capacity per operation. Reservations may exceed actual use. External account billing is unavailable.'],
@@ -46,26 +54,83 @@ function render(){
  $('activity').replaceChildren(...Object.entries(activity).map(([k,v])=>{const div=elem('div',tr(k));div.prepend(elem('b',number(v)));return div;}));
  $('columns').replaceChildren(...['resource','used','limit','remaining','source','reset'].map(k=>elem('th',tr(k))));
  $('usage').replaceChildren(...resources.map(row=>{const el=elem('tr','');const fmt=n=>row.key==='storageBytes'&&Number.isFinite(n)?(n/1048576).toLocaleString(lang,{maximumFractionDigits:2})+' MiB':number(n);el.append(...[tr(row.key),fmt(row.used),fmt(row.limit),fmt(row.remaining),tr(row.source),date(row.resetAt)].map(v=>elem('td',v)));return el;}));
+ renderRooms();
  $('risks').textContent=data.possiblePaidServices.map(tr).join(' ');
  for(const [key,id] of Object.entries(controls))$(id).checked=policy[key];
  $('numbers').replaceChildren(...Object.entries(bounds).map(([k,max])=>{const label=elem('label',tr(k));const input=document.createElement('input');Object.assign(input,{type:'number',id:'setting-'+k,min:1,max,step:1,required:true,value:k==='maxRooms'?policy[k]:policy.thresholds[k]});label.append(input);return label;}));
 }
+const lifeBounds={emptyMinutes:720,idleMinutes:720,gameIdleMinutes:720,lobbyMaxMinutes:720,maxMinutes:720,maxStoredRooms:128};
+function renderRooms(){
+ const {lifecycle:report,policy}=data;
+ $('room-management').hidden=!policy.lifecycle;
+ if(!policy.lifecycle)return;
+ $('sweep-rooms').disabled=!report;
+ $('room-counts').replaceChildren(...['total','lobby','playing','ended','empty','idle','expiring','reclaimedToday'].map(key=>{
+   const cell=elem('div','');cell.append(elem('dt',tr(key)),elem('dd',number(report?.[key])));return cell;
+ }));
+ $('room-summary').textContent=!report?tr('unavailableStats'):report.truncated?tr('truncated'):report.rooms.length?'':tr('noRooms');
+ $('room-table').hidden=!report?.rooms.length;
+ $('room-columns').replaceChildren(...['roomCode','phase','createdAt','lastActivityAt','expiresAt','manage'].map(key=>elem('th',tr(key))));
+ $('room-rows').replaceChildren(...(report?.rooms??[]).map(room=>{
+   const row=elem('tr','');row.append(...[room.code,tr(room.phase),date(room.createdAt),date(room.lastActivityAt),date(room.expiresAt)].map(value=>elem('td',value)));
+   const cell=elem('td',''), close=elem('button',tr('closeRoom'));close.type='button';close.setAttribute('aria-label',tr('closeRoom')+' '+room.code);close.onclick=()=>{
+     const question=lang==='en'?'Close room '+room.code+' and disconnect all players?':'确定关闭 '+room.code+' 号房间并断开所有玩家吗？';
+     if(!busy&&confirm(question))roomAction({action:'close',code:room.code,generation:room.generation});
+   };
+   cell.append(close);row.append(cell);return row;
+ }));
+ $('lifecycle-inputs').replaceChildren(...Object.entries(lifeBounds).map(([key,max])=>{
+   const label=elem('label',tr(key)),input=document.createElement('input');
+   Object.assign(input,{type:'number',id:'life-'+key,min:1,max,step:1,required:true,value:policy.lifecycle[key]});label.append(input);return label;
+ }));
+}
 const origin=new URL(window.AVALON_API||location.origin);
 async function load(patch){
- if(busy)return;busy=true;$('feedback').textContent='';
+ if(busy)return;busy=true;const expected=token;$('feedback').textContent='';
  try{
    if(origin.hostname==='avalon-round-table-online.surprisingharp8.chatgpt.site'&&Date.now()>=freeWindowEnd)throw Error('sites-window-ended');
    const headers={Authorization:'Bearer '+token};if(patch)headers['Content-Type']='application/json';
    const res=await fetch(new URL('/api/admin/resources',origin),{method:patch?'PATCH':'GET',headers,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(12000),body:patch?JSON.stringify(patch):undefined});
    if(!res.ok)throw Error(res.status===403||res.status===401?'denied':'failed');
-   data=await res.json();$('owner-token').value='';render();if(patch)$('feedback').textContent=tr('saved');
- }catch(e){if(e.message==='denied'||!data){token='';data=null;render();}$('feedback').textContent=tr(pairs[e.message]?e.message:'failed');}
+   const result=await res.json();if(token!==expected)return;data=result;$('owner-token').value='';render();if(patch)$('feedback').textContent=tr('saved');
+ }catch(e){if(token!==expected)return;if(e.message==='denied'||!data){token='';data=null;render();}$('feedback').textContent=tr(pairs[e.message]?e.message:'failed');}
  finally{busy=false;checkAlert();}
 }
 $('owner-login').onsubmit=e=>{e.preventDefault();token=$('owner-token').value;load();};
+$('sweep-rooms').onclick=()=>{if(!busy&&confirm(tr('confirmSweep')))roomAction({action:'sweep'});};
+async function roomAction(action){
+ if(busy||!data)return;
+ busy=true;const expected=token;$('room-result').textContent='';
+ let updated=false;
+ try{
+   if(origin.hostname==='avalon-round-table-online.surprisingharp8.chatgpt.site'&&Date.now()>=freeWindowEnd)throw Error('sites-window-ended');
+   const response=await fetch(new URL('/api/admin/rooms',origin),{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+     body:JSON.stringify(action),credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(12000)});
+   const result=await response.json();
+   if(!response.ok)throw Error(result.error==='ACCESS'?'denied':result.error==='ROOM_NOT_FOUND'?'staleRoom':result.error?.startsWith('QUOTA_')?'quotaPaused':'failed');
+   if(token!==expected)return;
+   const {closed,reclaimed,pending}=result;
+   $('room-result').textContent=lang==='en'?`Closed ${closed} · Fully cleaned ${reclaimed} · Awaiting cleanup in this batch ${pending}`:
+     `已关闭 ${closed} 个 · 已完成清理 ${reclaimed} 个 · 本批待继续清理 ${pending} 个`;
+   updated=true;
+ }catch(error){if(token===expected){
+   if(error.message==='denied'){$('logout').click();$('feedback').textContent=tr('denied');}
+   else $('room-result').textContent=tr(pairs[error.message]?error.message:'failed');
+ }}finally{busy=false;}
+ if(updated&&token===expected)await load();
+}
+$('lifecycle-policy').onsubmit=e=>{
+ e.preventDefault();
+ const lifecycle={};
+ for(const k of Object.keys(lifeBounds)){
+   const value=Number($('life-'+k).value);
+   if(data.policy.lifecycle[k]!==value)lifecycle[k]=value;
+ }
+ if(Object.keys(lifecycle).length)load({lifecycle});
+};
 $('refresh-usage').onclick=()=>load();
 $('policy').onsubmit=e=>{e.preventDefault();const patch={thresholds:{},maxRooms:Number($('setting-maxRooms').value)};for(const [k,id] of Object.entries(controls))patch[k]=$(id).checked;for(const k of ['warn','restrict','optional','admit'])patch.thresholds[k]=Number($('setting-'+k).value);load(patch);};
-$('logout').onclick=()=>{watching=false;clearTimeout(watchTimer);token='';data=null;$('owner-token').value='';$('feedback').textContent='';render();};
+$('logout').onclick=()=>{watching=false;clearTimeout(watchTimer);token='';data=null;$('owner-token').value='';$('feedback').textContent='';$('room-result').textContent='';$('room-rows').replaceChildren();render();};
 $('language').onclick=()=>{lang=lang==='en'?'zh':'en';try{localStorage.setItem('avalon.language',lang);}catch{}render();};render();
 
 $('repo-usage').onclick=async()=>{

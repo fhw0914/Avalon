@@ -1,3 +1,4 @@
+import {canManagePlayer,isOnlineHost} from './room-management.js';
 import {btn, esc, icon, option, playerName} from './room-format.js';
 
 const labels = {
@@ -35,8 +36,9 @@ export function lobbySeat(s,p,n,geometry,classes,status) {
   const {v,t}=s;
   const own=p?.id===v.me;
   const name=p?playerName(s,p.id):'';
-  const label=own?status:p?text(s,p.isBot?'swapBot':'swapHuman',{name})+' · '+t(p.ready?'ready':'notReady'):text(s,'take',{n});
-  const disabled=!own&&myRequest(s)?' disabled':'';
+  const manage=canManagePlayer(s,p);
+  const label=manage?t('managePlayer',{name}):own?status:p?text(s,p.isBot?'swapBot':'swapHuman',{name})+' · '+t(p.ready?'ready':'notReady'):text(s,'take',{n});
+  const disabled=!own&&!manage&&myRequest(s)?' disabled':'';
   const identity=' data-seat-occupant="'+esc(p?.id||'')+'"';
   const title=' aria-label="'+esc(label)+'" title="'+esc(label)+'"';
   const plaque='<button type="button" data-lobby-plaque="'+n+'" tabindex="-1" aria-hidden="true" class="rt-seat-plaque rt-seat-number '+classes+'" data-plaque-seat="'+n+'"'+geometry+identity+disabled+'><span>'+n+'</span></button>';
@@ -68,7 +70,7 @@ export function lobbySeatTools(s) {
   const movableBots=bots>0&&(bots>1||v.players.length<v.settings.capacity);
   const controls=(host&&movableBots?btn('arrangeSeats',text(s,'manage'),'users'):'')
     +(host&&v.players.length>1?btn('shuffleSeats',t('shuffleSeats'),'star'):'');
-  return '<div class="rt-seat-tools ls-tools"><small>'+esc(text(s,'aboutSeats'))+'</small>'+controls+'</div>';
+  return '<div class="rt-seat-tools ls-tools"><small>'+esc(isOnlineHost(s)?t('seatMenu'):text(s,'aboutSeats'))+'</small>'+controls+'</div>';
 }
 
 export function resetBotDestination(s,id) {
@@ -115,6 +117,9 @@ export function selectLobbySeat(s,el,act,draw) {
   const occupant=el.dataset.seatOccupant||null, p=occupantAt(s.v,seat);
   if((p?.id??null)!==occupant){s.ctx.toast(text(s,'changed'));return;}
   if(p?.id===s.v.me){s.readbackId=p.id;s.modal='seatReadback';draw(s);return;}
+  if(canManagePlayer(s,p)){
+    s.managedId=p.id;s.swapTarget=p.id;s.swapSeat=p.seat;s.modal='managePlayer';draw(s);return;
+  }
   if(myRequest(s)){s.ctx.toast(text(s,'pending'));return;}
   if(!p||p.isBot){act(s,'takeSeat',{seat,occupant});return;}
   s.swapTarget=p.id;s.swapSeat=seat;s.modal='askSeatSwap';draw(s);

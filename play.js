@@ -1,3 +1,4 @@
+import {isOnlineHost,canManagePlayer,playerMenu,removalConfirmation,managementSettings,roomNotices,downloadMatch} from './room-management.js';
 import {icon,esc,count,btn,tag,option,playerName,avatar,person} from './room-format.js';
 import {numberedTable, privateClues, secretKnowledge, roundResult, resultRecord, seatReadback, leaderCanDraft} from './round-panels.js';
 import {renderRecordPanel, recordLauncher, collapsedRail, clampWidth} from './match-records.js';
@@ -25,7 +26,7 @@ function read(key,fallback) {try{return JSON.parse(localStorage.getItem(key))??f
 function write(key,value) {try{localStorage.setItem(key,JSON.stringify(value))}catch{/* private browsing */}}
 const checked=(v)=>v?' checked':'';
 const handoffActions=new Set(['start','initialTeam','finalTeam','propose','endVoiceTurn','assassinate']);
-const phaseAction=new Set(['skipAbsentSpeaker','start','confirm','draft','propose','initialTeam','finalTeam','endVoiceTurn','finishDiscussion','vote','mission','inspect','assassinate','rematch','takeSeat','requestSeatSwap','moveSeat','shuffleSeats','respondSeatRequest','cancelSeatRequest']);
+const phaseAction=new Set(['skipAbsentSpeaker','start','confirm','draft','propose','initialTeam','finalTeam','endVoiceTurn','finishDiscussion','vote','mission','inspect','assassinate','rematch','takeSeat','requestSeatSwap','moveSeat','shuffleSeats','respondSeatRequest','cancelSeatRequest','kick','requestHostTransfer','respondHostTransfer','endGame','closeRoom','keepRoom']);
 function sound() {
   try {
     const Audio=window.AudioContext||window.webkitAudioContext;
@@ -37,6 +38,8 @@ function sound() {
 }
 function countdown(s) {
   refreshSeatTimer(s);
+  const notices=s.root.querySelector('[data-room-notices]');
+  if(notices)paintSlot(notices,roomNotices(s));
   for(const el of s.root.querySelectorAll('[data-room-countdown]')){
     const secs=Math.max(0,Math.ceil((Number(el.dataset.roomCountdown)-Date.now())/1000));
     el.textContent=el.hasAttribute('data-speaker-time')||el.classList.contains('v4-clock')?
@@ -73,7 +76,7 @@ function roomHeading(s){
 }
 function roomTools(s){
  const {v}=s;
- return (v.phase==='lobby'&&v.hostId===v.me?toolButton('settings','options','gear',s):'')+
+ return ((v.phase==='lobby'&&v.hostId===v.me || isOnlineHost(s))?toolButton('settings','options','gear',s):'')+
    (v.phase==='lobby'||v.phase==='ended'?toolButton('roster','roster','users',s):'')+toolButton('prefs','personal','sun',s)+toolButton('roomMenu','roomTools','book',s);
 }
 function botBadge(s,p){
@@ -135,8 +138,10 @@ function allowDictation(s) {
 function settingsPanel(s){
  const {v,t}=s,f=s.form,local=!!(s.ctx.local||s.ctx.session?.local);
  const humans=v.players.filter(p=>!p.isBot).length;
- const tabs=['ruleSettings','aiPlayers','voiceRoom'];
+ const tabs=v.phase==='lobby'?['ruleSettings','aiPlayers','voiceRoom']:[];
+ if(isOnlineHost(s))tabs.push('management');
  const nav='<nav class="rt-setting-tabs">'+tabs.map(k=>'<button type="button" data-settings-tab="'+k+'" aria-pressed="'+(k===s.settingsTab)+'">'+esc(t(k))+'</button>').join('')+'</nav>';
+ if(s.settingsTab==='management')return (tabs.length>1?nav:'')+managementSettings(s);
  let body='';
  if(s.settingsTab==='aiPlayers'){
    const max=Math.max(0,f.capacity-humans);
@@ -183,10 +188,16 @@ function modalContent(s){
  const {v,t}=s;
  switch(s.modal){
  case 'notes':return [recordsText(s.ctx.lang,'notes'),privateNotes(s)];
- case 'roster':return [t(v.phase==='ended'?'identities':'roster'),(v.phase==='lobby'?lineup(s):'')+remaining(s)];
+ case 'roster':return [t(v.revealed?'identities':'roster'),(v.phase==='lobby'?lineup(s):'')+remaining(s)];
  case 'roomMenu':return [t('roomTools'),'<div class="v4-menu">'+(!(s.ctx.local||s.ctx.session?.local)?btn('invite',t('invite'),'link'):'')+btn('rules',t('rulebook'),'book')+btn('fullscreen',t(document.fullscreenElement?'exitFull':'fullscreen'),'full')+btn('leave',t('leave'),'leave','danger')+'</div>'];
  case 'showdown':return [t('finalAct'),assassination(s)];
- case 'victory':return [t('ended'),victory(s)+remaining(s)+'<div class="rt-actions">'+btn('close',t('backTable'),'shield')+btn('rematch',t('rematch'),'swords','primary')+'</div>'];
+ case 'victory':return [t('ended'),victory(s)+remaining(s)+'<div class="rt-actions">'+btn('downloadRecord',t('downloadRecord'),'book')+btn('close',t('backTable'),'shield')+btn('rematch',t('rematch'),'swords','primary')+'</div>'];
+ case 'managePlayer':return playerMenu(s);
+ case 'confirmEndGame':case 'confirmCloseRoom':{
+   if(!isOnlineHost(s))return null;
+   const closing=s.modal==='confirmCloseRoom',key=closing?'closeRoom':'endGame';
+   return [t(key),'<p>'+esc(t(s.modal))+'</p><div class="rt-actions">'+btn(closing?'doCloseRoom':'doEndGame',t(key),closing?'leave':'flag','danger')+btn('close',t('cancel'))+'</div>'];
+ }
  case 'seatReadback':return seatReadback(s,s.readbackId);
  case 'role':{
    const me=v.players.find(p=>p.id===v.me),need=v.phase==='reveal'&&!me.confirmed;
@@ -207,7 +218,7 @@ function modalContent(s){
  case 'dictation':return [t('dictTitle'),dictationPanel(s)+(s.speechError?'<p class="rt-form-error" role="alert">'+esc(t(s.speechError))+'</p>':'')];
  case 'prefs':return [t('personal'),toggle('sound',t('sound'),s.prefs.sound)+toggle('motion',t('motion'),s.prefs.motion)+btn('fullscreen',t(document.fullscreenElement?'exitFull':'fullscreen'),'full')];
  case 'leave':return [t('leaveConfirm'),(v.phase==='lobby'||v.phase==='ended'?'':'<p>'+esc(t('leaveActive'))+'</p>')+'<div class="rt-actions">'+btn('doLeave',t('leave'),'leave','danger')+btn('close',t('cancel'))+'</div>'];
- case 'kick':return [t('remove'),'<p>'+esc(t('removeConfirm',{name:playerName(s,s.target)}))+'</p><div class="rt-actions">'+btn('doKick',t('remove'),'cross','danger')+btn('close',t('cancel'))+'</div>'];
+ case 'kick':if(isOnlineHost(s))return removalConfirmation(s);return [t('remove'),'<p>'+esc(t('removeConfirm',{name:playerName(s,s.target)}))+'</p><div class="rt-actions">'+btn('doKick',t('remove'),'cross','danger')+btn('close',t('cancel'))+'</div>'];
  case 'strike':return [t('strike'),'<p>'+esc(t('strikeConfirm',{name:playerName(s,s.target)}))+'</p><div class="rt-actions">'+btn('doStrike',t('strike'),'sword','danger')+btn('close',t('cancel'))+'</div>'];
  case 'link':return [t('manualCopy'),'<input type="text" readonly data-room-input="copylink" value="'+esc(s.copyText)+'">'];
  default:return null;
@@ -228,14 +239,14 @@ function remaining(s){
    const sub=p.isBot?t('botNameplate',{d:t(p.difficulty),p:t(p.personality)}):t('sit',{n:p.seat})+(p.id===v.hostId?' · '+t('host'):'')+' · '+t(p.online?'online':'offline');
    let tools=tag(t(p.ready?'ready':'notReady'),p.ready?'good':'');
    if(v.phase==='ended'){
-     tools=tag(t(v.revealed[p.id]),['merlin','loyal','percival'].includes(v.revealed[p.id])?'good':'evil');
+     tools=v.revealed?.[p.id]?tag(t(v.revealed[p.id]),['merlin','loyal','percival'].includes(v.revealed[p.id])?'good':'evil'):'';
    }else if(host&&p.id!==v.me){
      tools=(p.isBot?'<button class="rt-icon-btn" type="button" data-edit-bot="'+esc(p.id)+'" aria-label="'+esc(t('aiProfileFor',{name:p.name}))+'">'+icon('gear',16)+'</button>':'')
        +'<button class="rt-icon-btn" data-kick="'+esc(p.id)+'" type="button" aria-label="'+esc(t('remove')+' · '+p.name)+'">'+icon('cross',15)+'</button>';
    }
    return '<li><div>'+avatar(s,p)+'<span><b>'+esc(playerName(s,p.id))+botBadge(s,p)+'</b><small>'+esc(sub)+'</small></span></div><div>'+tools+'</div></li>';
  };
- return '<section class="rt-panel rt-roster">'+panelTitle(t(v.phase==='ended'?'identities':'roster'),v.phase==='ended'?'eye':'users')+'<ul>'+v.players.map(row).join('')+'</ul></section>';
+ return '<section class="rt-panel rt-roster">'+panelTitle(t(v.revealed?'identities':'roster'),v.phase==='ended'?'eye':'users')+'<ul>'+v.players.map(row).join('')+'</ul></section>';
 }
 const snapshots=new WeakMap();
 function paintSlot(node,markup) {
@@ -280,7 +291,7 @@ function paintLedger(s,node) {
 }
 function layoutShell(s) {
  if(s.root.querySelector('.rt-shell'))return;
- s.root.innerHTML='<div class="rt-shell v4-workspace"><header class="v4-top"><div data-shell-heading></div><div data-shell-track></div><nav class="v4-tools" data-shell-tools></nav></header><div class="rt-layout rr-layout"><div class="rt-main rr-main"></div><div class="rr-split" data-records-resize role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="26" aria-valuemax="46" aria-controls="records-panel"><i></i></div><aside class="rr-aside"><div data-ledger-rail></div><div data-ledger-host></div></aside></div><footer class="v4-dock"><div class="v4-media"><div class="rt-voice-slot" data-room-voice></div><div class="rt-speech-slot" data-room-speech></div><div data-ledger-launch></div></div><div class="v4-action-slot" data-action-slot></div></footer><button type="button" class="rr-backdrop" data-records-close tabindex="-1" aria-hidden="true"></button><div data-shell-overlay></div></div>';
+ s.root.innerHTML='<div class="rt-shell v4-workspace"><header class="v4-top"><div data-shell-heading></div><div data-shell-track></div><nav class="v4-tools" data-shell-tools></nav><aside data-room-notices aria-live="polite" aria-atomic="true"></aside></header><div class="rt-layout rr-layout"><div class="rt-main rr-main"></div><div class="rr-split" data-records-resize role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="26" aria-valuemax="46" aria-controls="records-panel"><i></i></div><aside class="rr-aside"><div data-ledger-rail></div><div data-ledger-host></div></aside></div><footer class="v4-dock"><div class="v4-media"><div class="rt-voice-slot" data-room-voice></div><div class="rt-speech-slot" data-room-speech></div><div data-ledger-launch></div></div><div class="v4-action-slot" data-action-slot></div></footer><button type="button" class="rr-backdrop" data-records-close tabindex="-1" aria-hidden="true"></button><div data-shell-overlay></div></div>';
 }
 function fitLedger(s) {
  if(!s.root.isConnected||s.narrow||s.collapsed)return;
@@ -295,7 +306,7 @@ function draw(s){
  const active=document.activeElement,hadFocus=active&&root.contains(active);
  let focusKey='',focusVal='',selStart=null,selEnd=null;
  if(hadFocus){
-   for(const k of ['data-records-tab','data-record-summary','data-ledger-link','data-records-resize','data-records-collapse','data-records-open','data-records-close','data-records-notes','data-known-player','data-private-seat','data-lobby-seat','data-public-seat','data-plaque-player','data-draft-seat','data-open-vote','data-open-mission','data-room-input','data-note-id','data-seat-id','data-room-action','data-kick','data-edit-bot','data-settings-tab']){
+   for(const k of ['data-records-tab','data-record-summary','data-ledger-link','data-records-resize','data-records-collapse','data-records-open','data-records-close','data-records-notes','data-known-player','data-private-seat','data-lobby-seat','data-public-seat','data-plaque-player','data-draft-seat','data-open-vote','data-open-mission','data-room-input','data-unban','data-note-id','data-seat-id','data-room-action','data-kick','data-edit-bot','data-settings-tab']){
      if(active.hasAttribute(k)){focusKey=k;focusVal=active.getAttribute(k);break;}
    }
    if(active.tagName==='INPUT'||active.tagName==='TEXTAREA'){selStart=active.selectionStart;selEnd=active.selectionEnd;}
@@ -500,7 +511,18 @@ function setup(root){
        row?.focus({preventScroll:true});row?.scrollIntoView({block:'nearest'});
      }return;
    }
-   if(publicSeat){s.readbackId=publicSeat.dataset.publicSeat;s.modal='seatReadback';draw(s);return;}
+   if(publicSeat){
+     s.readbackId=publicSeat.dataset.publicSeat;
+     if(canManagePlayer(s,s.v.players.find(p=>p.id===s.readbackId))){s.managedId=s.readbackId;s.modal='managePlayer';}
+     else s.modal='seatReadback';
+     draw(s);return;
+   }
+   const playerControl=e.target.closest('[data-manage-seat]');
+   if(playerControl && canManagePlayer(s,s.v.players.find(p=>p.id===playerControl.dataset.manageSeat))){
+     s.managedId=playerControl.dataset.manageSeat;s.modal='managePlayer';draw(s);return;
+   }
+   const unblock=e.target.closest('[data-unban]');
+   if(unblock && isOnlineHost(s)){act(s,'unban',{target:unblock.dataset.unban});return;}
    const hit=e.target.closest('[data-plaque-player],[data-room-action],[data-open-vote],[data-open-mission],[data-settings-tab],[data-seat-id],[data-kick],[data-edit-bot],dialog');
    if(!hit||!root.contains(hit))return;
    if(hit.tagName==='DIALOG'){
@@ -518,7 +540,10 @@ function setup(root){
      const p=s.v.players.find(p=>p.id===hit.dataset.editBot&&p.isBot);if(!p)return;
      s.profileId=p.id;s.profile={difficulty:p.difficulty,personality:p.personality};s.modal='botProfile';draw(s);return;
    }
-   if(hit.dataset.kick){s.target=hit.dataset.kick;s.modal='kick';draw(s);return}
+   if(hit.dataset.kick){
+     s.target=hit.dataset.kick;s.managedId=s.target;s.banTarget=false;
+     s.modal=isOnlineHost(s)?'managePlayer':'kick';draw(s);return;
+   }
    if(hit.dataset.seatId||hit.dataset.plaquePlayer){
      const {v,t}=s,id=hit.dataset.seatId||hit.dataset.plaquePlayer;
      if(!leaderCanDraft(v)||s.busy)return;
@@ -569,7 +594,7 @@ async function handle(s,k){
  case 'viewVictory':s.modal='victory';break;
  case 'viewShowdown':s.modal='showdown';break;
  case 'roster':case 'roomMenu':s.modal=k;break;
- case 'settings':s.customTurn=false;s.form={...botDefaults,...structuredClone(v.settings)};s.settingsTab='ruleSettings';s.modal='settings';break;
+ case 'settings':s.customTurn=false;s.form={...botDefaults,...structuredClone(v.settings)};s.settingsTab=v.phase==='lobby'?'ruleSettings':'management';s.modal='settings';break;
  case 'fillBots':return act(s,'fillBots');
  case 'applyAllAI':return act(s,'botProfile',{target:'*',difficulty:s.form.botDifficulty,personality:s.form.botPersonality},()=>s.ctx.toast(t('saved')));
  case 'saveBot':return act(s,'botProfile',{target:s.profileId,...s.profile},()=>{s.modal=null;s.ctx.toast(t('saved'))});
@@ -596,10 +621,30 @@ async function handle(s,k){
  case 'confirm':return act(s,'confirm',{},()=>{s.modal=null});
  case 'leave':s.modal='leave';break;
  case 'doLeave':s.modal=null;draw(s);return s.ctx.leave();
- case 'doKick':return act(s,'kick',{target:s.target},()=>{s.modal=null;s.target=''});
+ case 'manageSwap':{
+   const p=v.players.find(p=>p.id===s.managedId);
+   if(!canManagePlayer(s,p) || v.phase!=='lobby' || v.private.seatRequest)return;
+   if(p.isBot)return act(s,'takeSeat',{seat:p.seat,occupant:p.id},()=>{s.modal=null;});
+   s.swapTarget=p.id;s.swapSeat=p.seat;s.modal='askSeatSwap';break;
+ }
+ case 'offerHost':return act(s,'requestHostTransfer',{target:s.managedId},()=>{s.modal=null;s.ctx.toast(t('offerSent'));});
+ case 'acceptHost':case 'declineHost':{
+   const offer=v.private.hostTransfer;
+   if(!offer || offer.to!==v.me || offer.id!==s.root.querySelector('[data-host-offer]')?.dataset.hostOffer)return;
+   return act(s,'respondHostTransfer',{id:offer.id,accept:k==='acceptHost'});
+ }
+ case 'removePlayer':case 'banPlayer':s.banTarget=k==='banPlayer';s.modal='kick';break;
+ case 'doKick':return act(s,'kick',isOnlineHost(s)?{target:s.managedId,ban:!!s.banTarget}:{target:s.target},()=>{s.modal=null;s.target=''});
+ case 'promptCloseRoom':s.modal='confirmCloseRoom';break;
+ case 'promptEndGame':s.modal='confirmEndGame';break;
+ case 'doEndGame':return act(s,'endGame');
+ case 'doCloseRoom':return act(s,'closeRoom');
+ case 'keepRoom':return act(s,'keepRoom',{},()=>s.ctx.toast(t('roomExtended')));
+ case 'downloadRecord':return downloadMatch(v);
  case 'copyCode':return copy(s,v.code,'copiedCode');
  case 'invite':{
    const u=new URL(window.location.href);u.search='';u.hash='';u.searchParams.set('room',v.code);
+   if(v.lifecycle?.generation)u.searchParams.set('generation',v.lifecycle.generation);
    return copy(s,u.href,'copied');
  }
  case 'fullscreen':try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch{s.ctx.toast(t('unsupported'))}break;
@@ -629,7 +674,7 @@ export function renderRoom(root,view,context){
    if(old.phase==='assassinate'||view.phase==='assassinate'){
      s.chatByAudience={};s.chatDraft='';s.chatChannel=view.phase==='assassinate'&&view.private.faction==='evil'?'evil':'public';
    }
-   if(['strike','kick','settings','botProfile','arrangeSeats','askSeatSwap','shuffleConfirm'].includes(s.modal)||view.phase==='ended')s.modal=null;
+   if(['strike','managePlayer','confirmCloseRoom','confirmEndGame','kick','settings','botProfile','arrangeSeats','askSeatSwap','shuffleConfirm'].includes(s.modal)||view.phase==='ended')s.modal=null;
  }
  if(changedPhase||reset){
    if(s.modal==='roundReveal'&&s.activeResult?.live)s.modal=null;
@@ -641,6 +686,8 @@ export function renderRoom(root,view,context){
    }
  }
  s.v=view;s.ctx=context;s.lastLang=context.lang;s.lastOffline=context.offline;if(!context.offline)s.lastFresh=Date.now();s.t=(key,params)=>roomText(context.lang,key,params);
+ if(['managePlayer','kick'].includes(s.modal) && old?.private.bans && !canManagePlayer(s,view.players.find(p=>p.id===s.managedId)))s.modal=null;
+ if(['settings','confirmCloseRoom','confirmEndGame','botProfile','arrangeSeats','shuffleConfirm'].includes(s.modal) && view.hostId!==view.me)s.modal=null;
  seatingUpdate(s,old);
  if(s.modal==='dictation'&&(!allowDictation(s)||old?.voice?.epoch!==view.voice?.epoch)){
    closeLocalDialog(s);s.ctx.toast(s.t('dictStopped'));
