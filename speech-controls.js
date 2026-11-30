@@ -19,6 +19,11 @@ function build(speech){
   p.toggle=node('button','av-speech-button av-speech-toggle');p.toggle.type='button';p.toggle.dataset.aiAudio='options';
   p.toggle.setAttribute('aria-haspopup','dialog');p.root.append(p.toggle);
   p.dialog=node('dialog','av-voice-dialog av-speech-dialog');p.dialog.setAttribute('aria-labelledby','ai-sound-title');p.root.append(p.dialog);
+  p.dialog.addEventListener('click',e=>{
+    if(e.target!==p.dialog)return;
+    const r=p.dialog.getBoundingClientRect();
+    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)p.dialog.close();
+  });
   p.toggle.addEventListener('click',()=>{if(!p.dialog.open)p.dialog.showModal();});
   p.head=node('header','av-voice-dialog-head');p.dialog.append(p.head);
   p.title=node('h2','');p.title.id='ai-sound-title';p.close=node('button','av-speech-button');p.close.type='button';

@@ -31,3 +31,11 @@
 .av-voice-link{font-size:.8rem;line-height:1;color:#b9d1bb}.av-voice-link:not([hidden]){margin-inline-start:-.2rem}
 .av-voice-media{position:fixed;width:1px;height:1px;overflow:hidden;pointer-events:none;clip-path:inset(50%)}
 .av-voice-diag{border-top:1px solid #4b4c3e;padding-top:.6rem}.av-voice-diag summary{cursor:pointer;color:#dfcda8;font-weight:600}.av-voice-diag>p,.av-voice-diag-rows{margin:.55rem 0}.av-voice-peer-diag{padding:.45rem 0;border-bottom:1px solid #494a3e}.av-voice-peer-diag strong{font-size:.9rem;color:#eadcc1}.av-voice-peer-diag dl{display:grid;grid-template-columns:minmax(7rem,.9fr) minmax(0,1.4fr);gap:2px 6px;font-size:.78rem;line-height:1.4;margin:3px 0}.av-voice-peer-diag dt{color:#c9c6b7}.av-voice-peer-diag dd{margin:0;overflow-wrap:anywhere}
+
+.personal-settings .personal-group + .personal-group { margin-block-start: 1.15rem; }
+.personal-settings .personal-group h3 { margin: 0 0 .65rem; }
+.personal-settings [hidden] { display: none !important; }
+.personal-settings .rt-actions { flex-wrap: wrap; }
+.personal-settings .personal-volume { display: inline-flex; align-items: center; gap: .5rem; max-width: 100%; }
+.personal-settings .personal-volume input { flex: 1; min-width: 3rem; max-width: 8rem; }
+.personal-settings .personal-volume output { min-width: 3ch; font-variant-numeric: tabular-nums; }

@@ -166,3 +166,22 @@
   .guide-lang svg { display: none; }
   .guide-head h2 { font-size: 1.1rem; }
 }
+
+/* The in-room reference uses only public table settings and remains in the game dialog. */
+.room-help { line-height: 1.5; }
+.room-help .room-help-now { margin: 0 0 .9rem; padding-inline-start: .75rem; border-inline-start: 2px solid var(--rt-gold); }
+.room-help .room-help-now h3 { display: flex; align-items: center; gap: .4rem; color: var(--rt-gold); font-size: 1rem; margin: 0; }
+.room-help .room-help-now p { margin: .2rem 0 0; }
+.room-help table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.room-help caption { text-align: start; font-weight: 650; margin-bottom: .25rem; }
+.room-help td, .room-help th { text-align: center; padding: .2rem; border-bottom: 1px solid var(--rt-line); }
+.room-help th:first-child { text-align: start; }
+.room-help .room-help-threshold { margin: .4rem 0 .85rem; font-size: .94rem; color: var(--rt-soft); }
+.room-help .room-help-section { border-top: 1px solid var(--rt-line); }
+.room-help .room-help-section summary { padding: .65rem .15rem; cursor: pointer; font-weight: 600; }
+.room-help .room-help-section summary::marker { color: var(--rt-gold); }
+.room-help .room-help-section h3 { color: var(--rt-gold); font-size: .94rem; margin: .5rem 0 .2rem; }
+.room-help dl, .room-help ul { margin: .1rem 0 .75rem; }
+.room-help ul { padding-inline-start: 1.25rem; }
+.room-help dt { font-weight: 600; margin-top: .4rem; }
+.room-help dd { margin: 0; color: var(--rt-soft); }
