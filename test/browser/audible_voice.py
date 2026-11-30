@@ -83,6 +83,20 @@ async def run(url,mode,directory):
                 for p in seats:await arm(p)
                 all_senders=set(range(4))
                 async def heard(senders,label,muted=(),seconds=40):
+                    for p in seats:
+                        if p.index not in senders or p.index not in (1,3):continue
+                        # A port that cannot report an existing capture grant
+                        # legitimately requires another deliberate mic gesture.
+                        # Chromium's OS-granted devices must resume unaided.
+                        permission=await p.page.evaluate("async()=>{try{return (await navigator.permissions.query({name:'microphone'})).state}catch{return 'unavailable'}}")
+                        if permission=='granted':continue
+                        panel=p.page.locator('.voice-panel')
+                        await expect(panel).to_have_attribute('data-can-send','true',timeout=15000)
+                        await p.page.wait_for_timeout(400)
+                        if await panel.get_attribute('data-mic-switch')=='off':
+                            await press(p,'mic')
+                            await expect(voice_btn(p,'mic')).to_have_attribute('aria-pressed','true',timeout=10000)
+                            print(f'Seat {p.index+1} confirmed microphone for {label}; permission API = {permission}.',flush=True)
                     try:
                         await expect_playback(monitors,senders,label,muted,seconds)
                     except AssertionError:
@@ -101,11 +115,9 @@ async def run(url,mode,directory):
                         raise
                 await heard(all_senders,'lobby: 12 directional speaker paths across two phone and two desktop viewports')
                 if mode=='free':
-                    routes=await seats[0].page.locator('audio[data-voice-audio]').evaluate_all(
-                        "els=>els.map(el=>el.dataset.outputRoute)")
-                    assert routes and all(r=='native' for r in routes),routes
                     states=await seats[0].page.evaluate('() => __qaAudio.suspendReceiverContexts()')
                     assert states and all(s=='suspended' for s in states),states
+                    await seats[0].page.wait_for_function("() => {const el=[...document.querySelectorAll('audio[data-voice-audio]')];return el.length===3&&el.every(a=>a.dataset.outputRoute==='native'&&!a.muted);}",timeout=10000)
                     await expect_playback([monitors[0]],all_senders,'native speaker remains audible with renderer metering AudioContext suspended')
                     # Native sound is already audible. The ordinary unmute
                     # gesture also resumes optional meters without reopening a mic.
@@ -125,6 +137,7 @@ async def run(url,mode,directory):
                 await heard(all_senders,'mobile tab reload and recovered playout')
                 await seats[0].ctx.set_offline(True)
                 await expect(seats[0].page.locator('#net-state .reconnect')).to_be_visible(timeout=45000)
+                await heard(all_senders-{0},'disconnected desktop silent while three other devices continue',muted=[0],seconds=30)
                 await seats[0].ctx.set_offline(False)
                 await expect(seats[0].page.locator('#net-state .reconnect')).not_to_be_visible(timeout=45000)
                 await authorized([seats[0]])
@@ -162,6 +175,10 @@ async def run(url,mode,directory):
                     if not attempt:await heard(set(),'secret ballot is silent')
                     await asyncio.gather(*(p.act('vote',state,approve=False) for p in group))
                 await await_phase(host,'ended')
+                for p in seats:
+                    dlg=p.page.locator('dialog[open][data-modal=victory]')
+                    await expect(dlg).to_be_visible()
+                    await dlg.locator('[data-room-action=close]').first.click()
                 await heard(all_senders,'public debrief')
                 assert len(seats)==4 and len(group)==5
                 await release_test_room(group)

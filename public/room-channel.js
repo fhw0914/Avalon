@@ -51,11 +51,14 @@ export function openRoomChannel(origin,seat,onState,onChange,onServiceError=()=>
       if(q.op==='open' || msg.error==='QUOTA_STOPPED' ||
           (q.op==='state'&&['ACCESS','ROOM_NOT_FOUND'].includes(msg.error))) close(msg.error);
     };
-    ws.onclose=()=>{
+    ws.onclose=event=>{
       if(socket!==ws)return;
       clearTimeout(openTimer);ready=false;socket=null;
       for(const q of requests.values()){clearTimeout(q.timer);q.reject(new Error('NETWORK'));}
       requests.clear();
+      if(event?.code===1008 && authenticated && !stopped){
+        stopped=true;onServiceError({error:'ACCESS'},'state');return;
+      }
       // An opaque failed upgrade can be a quota or access denial. Fall back to the
       // existing authenticated state request instead of retrying unadmitted handshakes.
       if(!stopped && authenticated && allowed('open')) {

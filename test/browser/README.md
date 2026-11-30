@@ -38,3 +38,17 @@ The board and voice workflows run on the V4 feature branch. The five-seat game i
 The audio workflow measures decoded waveforms and sender frequencies through real peer connections. Its ten-client job supplies per-process native mono WAV microphones. The cross-engine jobs supply distinct generated mono input streams to Chromium and Firefox or WebKit and require bidirectional media in two simultaneous rooms. The separate TURN job verifies relay-only ICE. An emulated touch viewport and the Linux WebKit port cover browser behavior. Physical iOS/Android devices, a physical microphone and speaker, audio route switching and a mobile carrier connection require hardware verification.
 
 语音测试读取远端真实解码后的波形、RTP 包计数及不同发送者的频率。跨浏览器用例在两间同时发声的房间核对实际收发与隔离，另有仅限 TURN 中继的测试。手机触控视口、Linux WebKit 和虚拟音频输入不能代替实体 iPhone、Android、蓝牙音频路由或蜂窝网络实测。
+
+## V5 扬声器、车型及额度 / Output, teams and quotas
+
+桌面 Chromium、手机尺寸的 WebKit 与 Chromium、桌面 Firefox 各自使用独立进程、独立虚拟扬声器。验收在 Linux PulseAudio 的每个输出设备采样已播放的 PCM，通过四种可识别的频率检查每个接收者实际听到的发送者，以及静音、重连、顺序发言和自由公聊的区别。独立的 TURN 用例使用临时本地中继，并验证入选 ICE 链路的两端均为 relay。这些自动化不能代替实体设备、移动蜂窝、外部 Wi-Fi 或蓝牙音频路由测试。
+
+| Test | Evidence |
+| --- | --- |
+| `audible_voice.py` | Isolated PulseAudio speakers in Chromium, Firefox and WebKit. Distinct input frequencies, per-listener output spectrum, consent, muted output, reload, network recovery and both game modes. On failure it also reports each native WebRTC link’s RTP, codec and decoded input. |
+| `turn_relay.py` | Two separate final sound outputs, signed ephemeral coturn credentials and explicit relay-only selected candidate pairs. |
+| `table.py --suite free` and `--suite five` | Full independent games in both modes. The central team, highlighted seat/number, initial vs locked team and recorded changes are checked against authenticated projections in both desktop and phone layouts. |
+| `quota_ui.py` | Local-only operator fixture with an ephemeral secret. Manual pause, offline practice, re-opened remote game and private dashboard screenshots. |
+| `quota_numeric.py` | Public user with no owner token. Disposable SQLite reservations at 70%, 85%, 90%, 95% and the public hard ceiling. Concurrent admission, suppressed background requests and automatic midnight recovery use controlled clocks. |
+
+The complete suites run against isolated Actions services. The production Pages deployment runs one two-seat audible duplex smoke. V5 screenshots from successful feature tests are allowlisted and saved to `qa/v5-evidence`. No provider billing credentials are used for the test fixtures.

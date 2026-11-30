@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {audioStats,candidateMessage,directIceServers,hasRelay,matchesIceDescription,routeRemoteAudio,speakerCheckSound} from '../public/voice-media.js';
+import {audioStats,candidateMessage,directIceServers,hasRelay,matchesIceDescription,preferMixedOutput,routeRemoteAudio,speakerCheckSound} from '../public/voice-media.js';
 
 function output() {
   const audio={dataset:{},muted:true,volume:1};
@@ -61,4 +61,23 @@ test('speaker check provides a local mono PCM WAV for native output without an A
     for(let n=0;n<frames/3;n++)energy+=view.getInt16(44+2*(note*frames/3+n),true)**2;
     assert.ok(energy>10000000);
   }
+});
+
+test('explicit compatibility mix uses one shared destination and returns to native output when interrupted',()=>{
+  const {peer,ctx}=output();
+  assert.equal(routeRemoteAudio(peer,.8,ctx,true),'webaudio');
+  assert.equal(peer.audio.muted,true);assert.equal(peer.graph.gain.gain.value,.8);
+  ctx.state='interrupted';
+  assert.equal(routeRemoteAudio(peer,.8,ctx,true),'native');
+  assert.equal(peer.audio.muted,false);assert.equal(peer.graph.gain.gain.value,0);
+  ctx.state='running';
+  assert.equal(routeRemoteAudio(peer,0,ctx,true),'muted');assert.equal(peer.graph.gain.gain.value,0);
+});
+
+test('automatic output mixes multiple incoming talkers and rescues a stalled solitary native element',()=>{
+  assert.equal(preferMixedOutput('auto',1,false),false);
+  assert.equal(preferMixedOutput('auto',2,false),true);
+  assert.equal(preferMixedOutput('auto',1,true),true);
+  assert.equal(preferMixedOutput('mixed',1,false),true);
+  assert.equal(preferMixedOutput('native',3,true),false);
 });

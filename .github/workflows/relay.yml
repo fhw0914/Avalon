@@ -7,6 +7,7 @@ permissions:
   contents: read
 jobs:
   relay:
+    if: github.event.repository.visibility == 'public'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

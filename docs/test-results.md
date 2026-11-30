@@ -1,5 +1,11 @@
 # 测试记录 / Verification record
 
+## V5 跨设备语音与费用保护 / Cross-device audio and quota controls
+
+本版从每个独立浏览器的系统音频输出端采样，逐个检查其余座位的专属音调，同时验证阶段切换、个别静音、断线重连和禁止跨房传输。示波器有波形、麦克风获准、轨道解码或 ICE 已连接都不会单独判为通过。使用桌面和手机视口的 Linux 浏览器仍不能验证实体 iPhone、Android、Mac、Windows 或运营商 NAT。
+
+Acceptance samples independent operating-system speaker sinks, compares each remote seat’s known frequency and checks forbidden or muted sources. Physical handsets, carrier networks and hardware speakers require a separate listening trial. [V5 测试代码 / Checks](../test/browser/audible_voice.py) · [修复记录与运行 / Pull request and runs](https://github.com/fhw0914/Avalon/pull/6) · [截图与费用说明 / Screenshots and cost audit](V5.md)
+
 ## V4.1 选座、单屏圆桌与真人语音 / Seating, the game screen and live audio
 
 - 服务端测试覆盖两名玩家同时选择同一空位、并发同意与撤回、申请超时、只向当事人显示请求、全员同意后洗牌，以及开局后的座位锁定。Real SQLite tests race competing seat operations and verify the result and its visibility.

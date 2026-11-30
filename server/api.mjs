@@ -1,11 +1,11 @@
-import {assertFreeHosting, primaryDB, guarded, sizeRoom, MAX_ROOM_BYTES, accountStatic, authorizeOwner, ownerResources} from './resource-access.mjs';
+import {assertFreeHosting, primaryDB, guarded, sizeRoom, MAX_ROOM_BYTES, ACTIVE_ROOM_LEASE, accountStatic, authorizeOwner, ownerResources} from './resource-access.mjs';
 import { attachRoomChannel, roomChanged } from './room-channel.mjs';
 import { handleVoice } from './voice.mjs';
 import {advanceBots} from './bots.mjs';
 import { createRoom, joinRoom, applyAction, viewRoom, touchPlayer } from './game.mjs';
 
 const ROOM_TTL = 7 * 24 * 60 * 60 * 1000;
-const HEARTBEAT_INTERVAL = 12_000;
+const HEARTBEAT_INTERVAL = 20_000;
 const MAX_BODY = 8192;
 const MAX_ATTEMPTS = 16;
 // Read-only scheduler checks for the same authoritative snapshot may arrive from
@@ -37,7 +37,7 @@ const errorStatuses = Object.freeze({
   GOOD_CANNOT_FAIL: 403, NOT_HOLDER: 403, ILLEGAL_TARGET: 400,
   NOT_ASSASSIN: 403, CHAT_TOO_FAST: 429, ROOM_NOT_FOUND: 404, BUSY: 503,
   SEAT_CHANGED: 409, SEAT_PENDING: 409, SEAT_EXPIRED: 409,
-  QUOTA_STOPPED:503, QUOTA_CREATE:503, QUOTA_ADMISSION:503, QUOTA_OPTIONAL:503, QUOTA_ROOMS:503,
+  QUOTA_STOPPED:503, QUOTA_CREATE:503, QUOTA_ADMISSION:503, QUOTA_OPTIONAL:503, QUOTA_ROOMS:503, QUOTA_ROOM_DORMANT:503,
   UNAVAILABLE: 503, RATE_LIMIT: 429, ORIGIN: 403, METHOD: 405
 });
 
@@ -202,6 +202,7 @@ async function roomOperation(db, env, request, code, op, body) {
       .bind(code, now - ROOM_TTL).first();
     if (!row) fail('ROOM_NOT_FOUND');
     const { room, sessions } = JSON.parse(row.payload);
+    const dormant=now-row.updated_at>ACTIVE_ROOM_LEASE;
     let id;
     let notifyPeers = op !== 'state';
     if (joining) {
@@ -214,13 +215,21 @@ async function roomOperation(db, env, request, code, op, body) {
       id = session.id;
       const player = room.players.find(p => p.id === id);
       if (op === 'state') {
-        const heartbeat = player.botControlled || player.lastSeenAt === null || now - player.lastSeenAt >= HEARTBEAT_INTERVAL;
+        // Refresh well before the 35-second online deadline, and also before a
+        // short optional AI-takeover timer could mistake this seat for absent.
+        const interval=room.settings.takeover?Math.min(HEARTBEAT_INTERVAL,room.settings.takeoverSeconds*650):HEARTBEAT_INTERVAL;
+        const heartbeat=dormant||player.botControlled||player.lastSeenAt===null||now-player.lastSeenAt>=interval;
         if (heartbeat) touchPlayer(room,id,now);
         const progressed = tickOnRead(room,row.revision,now,heartbeat);
         notifyPeers = progressed;
         if (!heartbeat && !progressed) return visible(room,id,row.revision,now);
       } else {
-        if (session.recent.includes(body.requestId)) return visible(room, id, row.revision, now);
+        if(session.recent.includes(body.requestId)){
+          if(dormant && body.action.type!=='leave'){
+            return guarded(db,env,'state',null,0,()=>roomOperation(db,env,request,code,'state',null));
+          }
+          return visible(room,id,row.revision,now);
+        }
         touchPlayer(room, id, now);
         applyAction(room, id, body.action, now);
         session.recent.push(body.requestId);
@@ -236,10 +245,21 @@ async function roomOperation(db, env, request, code, op, body) {
     // The first reservation covers normal action writes. Reopening an old
     // room needs a bounded slot check, and large historic payloads need more
     // physical headroom. Acquire those before attempting the conditional write.
-    const reactivate=room.players.length!==0 && now-row.updated_at>120_000;
+    const dormantLeave=dormant && op==='action' && body.action.type==='leave';
+    const reactivate=room.players.length!==0 && dormant && !dormantLeave;
+    const updatedAt=room.players.length?(dormantLeave?row.updated_at:now):0;
     const growth=op==='state'?2*payload.bytes+32768:Math.max(0,2*(payload.bytes-MAX_ROOM_BYTES));
-    const commit = () => db.prepare('UPDATE avalon_rooms SET payload=?,revision=?,updated_at=? WHERE code=? AND revision=?')
-      .bind(payload.text, nextRevision, room.players.length ? now : 0, code, row.revision).run();
+    const commit=async()=>{
+      try {
+        return await db.prepare('UPDATE avalon_rooms SET payload=?,revision=?,updated_at=? WHERE code=? AND revision=?')
+          .bind(payload.text,nextRevision,updatedAt,code,row.revision).run();
+      } catch(error) {
+        if(reactivate && String(error.message).includes('QUOTA_ROOMS')){
+          throw Object.assign(new Error('QUOTA_ROOM_DORMANT'),{code:'QUOTA_ROOM_DORMANT',reason:'room-capacity',resetAt:now+ACTIVE_ROOM_LEASE});
+        }
+        throw error;
+      }
+    };
     // Use a tombstone on the last exit. Indexed TTL pruning later clears it
     // without an unbounded cascade through a busy room's old voice signals.
     const result=op==='state'||reactivate||growth ? await guarded(db,env,'persist',{growth,reactivate},0,commit) : await commit();

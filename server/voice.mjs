@@ -1,4 +1,5 @@
 import { voiceView, eligibleVoicePeer } from './voice-rules.mjs';
+import {ACTIVE_ROOM_LEASE} from './resource-access.mjs';
 
 const LEASE = 20_000;
 const REFRESH = 8_000;
@@ -70,9 +71,12 @@ function authorized(payload, key, now) {
 }
 
 async function readRoom(db, code, now) {
-  const row = await db.prepare('SELECT payload,revision FROM avalon_rooms WHERE code=? AND updated_at>=?')
+  const row = await db.prepare('SELECT payload,revision,updated_at FROM avalon_rooms WHERE code=? AND updated_at>=?')
     .bind(code,now-ROOM_TTL).first();
   if (!row) fail('ROOM_NOT_FOUND');
+  // Reopen a dormant room through its authenticated state endpoint and atomic
+  // concurrency trigger before accepting any standalone signaling.
+  if(now-row.updated_at>ACTIVE_ROOM_LEASE)fail('STALE_PHASE');
   return row;
 }
 

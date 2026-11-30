@@ -56,7 +56,7 @@ export function attachRoomChannel(socket, code, readState, signal) {
     } catch(error) {
       const quota=error.code?.startsWith('QUOTA_');
       try { send({id:msg.id,error:error.code||'UNAVAILABLE',...(quota?{resetAt:error.resetAt??null,reason:error.reason??error.code}:{})}); } catch { stop(); }
-      if(!authenticated || error.code==='QUOTA_STOPPED' || (msg.op==='state' && ['ACCESS','ROOM_NOT_FOUND'].includes(error.code))) close();
+      if(!authenticated || error.code==='QUOTA_STOPPED' || error.code==='QUOTA_ROOM_DORMANT' || (msg.op==='state' && ['ACCESS','ROOM_NOT_FOUND'].includes(error.code))) close();
     }
   }
   socket.addEventListener('message',event=>{

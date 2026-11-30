@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   browser:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.head.ref != 'feature/cross-device-voice-and-quota-protection'
+    if: github.event.repository.visibility == 'public' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.head.ref != 'feature/cross-device-voice-and-quota-protection')
     strategy:
       fail-fast: false
       matrix:
@@ -54,21 +54,22 @@ jobs:
           curl --retry 12 --retry-delay 1 --retry-connrefused --fail --silent http://127.0.0.1:8787/ > /dev/null
           if [[ "$SUITE" == quota ]]; then
             python test/browser/quota_ui.py http://127.0.0.1:8787/ --screenshots test-results
+            python test/browser/quota_cutoff.py http://127.0.0.1:8787/
           elif [[ "$SUITE" == quota-numeric ]]; then
             python test/browser/quota_numeric.py http://127.0.0.1:8787/ --screenshots test-results
           else
             python test/browser/table.py http://127.0.0.1:8787/ --screenshots test-results --suite "$SUITE"
           fi
       - name: Save screenshot artifacts
-        if: always()
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/feature/cross-device-voice-and-quota-protection'
         uses: actions/upload-artifact@v4
         with:
           name: avalon-browser-screenshots-${{ matrix.suite }}
           path: test-results/*.png
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 1
   publish-synthetic-screenshots:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/cross-device-voice-and-quota-protection' && github.repository == 'fhw0914/Avalon'
+    if: github.event.repository.visibility == 'public' && (github.event_name == 'push' && github.ref == 'refs/heads/feature/cross-device-voice-and-quota-protection' && github.repository == 'fhw0914/Avalon')
     concurrency:
       group: qa-v5-pngs
       cancel-in-progress: false

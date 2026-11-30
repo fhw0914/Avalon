@@ -74,7 +74,7 @@ function observeStage(data) {
 function paintBudget(items=budget.read()){
   clearTimeout(resetTimer);
   if(lastStage?.resetAt && lastStage.resetAt<=Date.now()) lastStage=null;
-  const el=byId('quota-notice'),code=Object.keys(items)[0];
+  const el=byId('quota-notice'),code=items.QUOTA_STOPPED?'QUOTA_STOPPED':Object.keys(items)[0];
   el.hidden=(!code&&!lastStage)||!!session?.local;el.replaceChildren();
   if(!el.hidden) {
     const stageText={warning:'quotaWarning',restricted:'QUOTA_CREATE','optional-off':'QUOTA_OPTIONAL','admission-closed':'QUOTA_ADMISSION',stopped:'QUOTA_STOPPED'};

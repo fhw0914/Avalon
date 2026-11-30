@@ -5,6 +5,8 @@ import {reserveQuota, finishQuota, readQuota, updateQuota, defaultQuota} from '.
 export const LOCAL_DATABASE = Symbol('local SQLite adapter');
 export const SITES_WINDOW_END = Date.UTC(2027, 0, 30);
 export const MAX_ROOM_BYTES = 768 * 1024;
+// Keep this lease in sync with both concurrency triggers in 0002_quota.sql.
+export const ACTIVE_ROOM_LEASE = 120_000;
 // D1 limits a complete row to 2,000,000 bytes. Reserve room for the other
 // columns and SQLite serialization when updating unusually large older saves.
 const LEGACY_ROOM_BYTES = 1_999_900;
@@ -63,7 +65,7 @@ export function resourceCost(op, body, workerRequests=1) {
       storageBytes=32768+Math.min(128*1024,encoder.encode(JSON.stringify(body?.signals??[])).length)*3;
       break;
     case 'voice-inbox':
-      readRows=240;break;
+      readRows=272;break;
     case 'maintenance': {
       // The candidate scans use covering expiry indexes. Deletes can only touch
       // those row IDs; recheck TTL so a renewed voice enrollment survives.
@@ -123,14 +125,16 @@ export async function ownerResources(env,patch) {
     meter=patch===null?await readQuota(db,env,now):await updateQuota(db,env,patch,now);
     if(meter.activityAvailable!==false){
       // Do not fetch names, seat IDs, tokens, chat or roles into the admin response.
-      const row=await db.prepare(`SELECT COUNT(DISTINCT r.code) activeRooms, COUNT(*) onlinePlayers
-        FROM (SELECT code,payload FROM avalon_rooms WHERE updated_at>=? ORDER BY updated_at DESC LIMIT 128) r,
-          json_each(r.payload,'$.room.players') p
-        WHERE coalesce(json_extract(p.value,'$.isBot'),0)=0 AND coalesce(json_extract(p.value,'$.botControlled'),0)=0
-        AND json_extract(p.value,'$.lastSeenAt')>=?`).bind(now-35_000,now-35_000).first();
+      const row=await db.prepare(`WITH active AS MATERIALIZED (
+        SELECT code,payload FROM avalon_rooms WHERE updated_at>=? ORDER BY updated_at DESC LIMIT 129)
+        SELECT (SELECT count(*) FROM active) AS activeRooms,
+        (SELECT COUNT(*) FROM active r,json_each(r.payload,'$.room.players') p
+         WHERE coalesce(json_extract(p.value,'$.isBot'),0)=0 AND coalesce(json_extract(p.value,'$.botControlled'),0)=0
+         AND json_extract(p.value,'$.lastSeenAt')>=?) AS onlinePlayers`).bind(now-ACTIVE_ROOM_LEASE,now-35_000).first();
       const games=await db.prepare('SELECT CASE WHEN games_day=? THEN games_today ELSE 0 END AS value FROM avalon_quota WHERE id=1')
         .bind(Math.floor(now/86400000)).first();
-      activity={onlinePlayers:Number(row.onlinePlayers),activeRooms:Number(row.activeRooms),gamesToday:Number(games.value)};
+      const complete=row.activeRooms<=128;
+      activity={onlinePlayers:complete?Number(row.onlinePlayers):null,activeRooms:complete?Number(row.activeRooms):null,gamesToday:Number(games.value)};
     }
   } else {
     if(patch!==null)stop(mode);

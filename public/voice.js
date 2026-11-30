@@ -1,5 +1,5 @@
 import {canListen as fresh, speakerAllowed, transceiverDirection, channelLabel} from './voice-policy.js';
-import {routeRemoteAudio,candidateMessage,matchesIceDescription,audioStats,hasRelay,directIceServers,speakerCheckSound} from './voice-media.js';
+import {preferMixedOutput,routeRemoteAudio,candidateMessage,matchesIceDescription,audioStats,hasRelay,directIceServers,speakerCheckSound} from './voice-media.js';
 // The authenticated signaling service decides who may share a connection. Audio
 // travels directly through WebRTC (or a configured relay), never via room chat.
 const strings = {
@@ -22,6 +22,8 @@ const strings = {
   testBlocked:['扬声器测试未能播放。请查看本机的音频输出和浏览器播放权限，再点一次测试。','Speaker test could not play. Check your audio output and browser playback permission, then try again.'],
   diagnostics:['连接诊断','Connection diagnostics'], refreshDiagnostics:['更新诊断','Refresh diagnostics'],
   diagHelp:['仅在此设备显示。RTP 包反映网络收发，采样反映接收端处理。播放器状态不能测量实际扬声器音量。','Shown only on this device. Packets describe network traffic, samples describe received audio, and player status cannot measure physical speaker volume.'],
+  outputChoice:['播放方式','Playback method'],outputAuto:['自动','Automatic'],outputMixed:['混合播放','Mixed audio'],outputNative:['原生播放器','Inline player'],
+  mixHelp:['自动模式将多个玩家混合到同一输出。若测试音正常、仍听不到某人，可在这里尝试其他播放方式。','Automatic mode mixes several voices into one output. If the speaker test works but voices are missing, try another playback method.'],
   diagNoPeers:['暂无已获准的语音连接。','No authorized peer connection yet.'], transport:['连接','Connection'], path:['路径','Path'], packets:['RTP 包（发 / 收）','RTP packets (sent / received)'], samples:['接收采样','Received samples'], codec:['编码（发 / 收）','Codec (out / in)'], renderer:['本机输出','Local output'],
   routeNative:['原生播放器','Inline player'],routeGraph:['Web Audio 输出','Web Audio output'],routeMuted:['已静音','Muted'],routeBlocked:['需要恢复播放','Playback needs attention'],routeNone:['等待音轨','Waiting for track'],playing:['播放中','Playing'],paused:['暂停','Paused'],
   outputHelp:['请检查系统音量、静音和蓝牙耳机/扬声器输出。锁屏后返回若无声，可点击恢复播放。','Check system volume and the selected speaker or Bluetooth headset. If returning from a locked screen is silent, tap Enable playback.'],
@@ -115,7 +117,7 @@ if(typeof window!=='undefined'){
 class VoiceRoom {
   constructor(code,me){
     this.code=code;this.me=me;this.peers=new Map();this.volumes=new Map();this.audioPool=[];this.humanSpeaking=false;
-    this.devices=[];this.device='';this.speakerMuted=false;this.expanded=false;
+    this.outputMode='auto';this.devices=[];this.device='';this.speakerMuted=false;this.expanded=false;
     this.clientId='';this.epoch='';this.cursor=0;this.outbox=[];this.generation=0;
     this.iceServers=[];this.lastSync=0;this.needJoin=true;this.permission='unknown';
     this.joined=false;this.testing=false;this.busyMic=false;this.micSeq=0;
@@ -187,7 +189,11 @@ class VoiceRoom {
     this.mixer=el('div','av-peer-list');content.append(this.mixer);
     this.diag=el('details','av-voice-diag');this.diag.dataset.voiceDiagnostics='';content.append(this.diag);
     this.diagSummary=el('summary');this.diagHelp=el('p','av-voice-small');this.diagRows=el('div','av-voice-diag-rows');
-    this.diag.append(this.diagSummary,this.diagHelp,this.diagRows);this.diagBtn=button(this.diag,'diagnose');
+    const mix=el('label','av-voice-field');this.mixOutput=el('select');this.mixOutput.dataset.voiceOutputMode='';
+    for(const value of ['auto','mixed','native']){const option=el('option');option.value=value;this.mixOutput.append(option);}
+    this.mixLabel=el('span');mix.append(this.mixLabel,this.mixOutput);this.mixHint=el('p','av-voice-small');
+    this.mixHint.id='av-voice-mix-help';this.mixOutput.setAttribute('aria-describedby',this.mixHint.id);
+    this.diag.append(this.diagSummary,this.diagHelp,mix,this.mixHint,this.diagRows);this.diagBtn=button(this.diag,'diagnose');
     this.diag.addEventListener('toggle',()=>{if(this.diag.open)this.diagnose();});
     this.outputHelp=el('p','av-voice-small');content.append(this.outputHelp);this.reconnectBtn=button(content,'reconnect');
     this.privacy=el('p','av-voice-small');content.append(this.privacy);
@@ -200,9 +206,12 @@ class VoiceRoom {
       const key=e.target.closest('[data-voice-action]')?.dataset.voiceAction;
       if(key)this.action(key).catch(()=>{this.error='captureError';this.paint();});
       const id=e.target.closest('[data-voice-mute]')?.dataset.voiceMute;
-      if(id){const pref=this.pref(id);pref.muted=!pref.muted;this.applyVolume(id);if(!pref.muted&&this.peers.get(id)?.audio)this.playRemote(this.peers.get(id),true);this.renderMixer(true);}
+      if(id){const pref=this.pref(id);pref.muted=!pref.muted;this.applyVolumes();if(!pref.muted&&this.peers.get(id)?.audio)this.playRemote(this.peers.get(id),true);this.renderMixer(true);}
     };
     p.addEventListener('click',click);dialog.addEventListener('click',click);
+    this.mixOutput.addEventListener('change',()=>{
+      this.outputMode=this.mixOutput.value;this.savePreferences();this.unlock().then(()=>this.diagnose()).catch(()=>{});
+    });
     this.auto.addEventListener('change',()=>{
       this.autoResume=this.auto.checked;this.savePreferences();this.paint();
     });
@@ -212,19 +221,20 @@ class VoiceRoom {
     });
     this.mixer.addEventListener('input',e=>{
       const id=e.target.dataset.voiceVolume;
-      if(id){const p=this.peers.get(id),before=p?.route;this.pref(id).volume=Number(e.target.value)/100;this.applyVolume(id);if(p?.audio&&before==='muted'&&this.pref(id).volume>0)this.playRemote(p,true);}
+      if(id){const p=this.peers.get(id),before=p?.route;this.pref(id).volume=Number(e.target.value)/100;this.applyVolumes();if(p?.audio&&before==='muted'&&this.pref(id).volume>0)this.playRemote(p,true);}
     });
   }
   // Preferences are scoped to this tab, room and seat. A reload never opens a
   // browser permission prompt. It can restore a mic only after a local grant.
   savePreferences(){
     try{sessionStorage.setItem(this.preferenceKey,JSON.stringify({joined:this.joined,auto:this.autoResume,
-      mic:this.micIntent,granted:this.micGranted,device:this.device,muted:this.speakerMuted}));}catch{}
+      mic:this.micIntent,granted:this.micGranted,device:this.device,muted:this.speakerMuted,outputMode:this.outputMode}));}catch{}
   }
   restorePreferences(){
     let saved;
     try{saved=JSON.parse(sessionStorage.getItem(this.preferenceKey));}catch{}
     if(!saved)return;
+    this.outputMode=['mixed','native'].includes(saved.outputMode)?saved.outputMode:'auto';
     this.device=typeof saved.device==='string'?saved.device:'';
     this.speakerMuted=saved.muted===true;this.advertiseMute();
     this.autoResume=saved.auto===true;this.micGranted=saved.granted===true;
@@ -565,6 +575,7 @@ class VoiceRoom {
         if(generation!==this.generation)break;
         const peer=this.peers.get(message.from);
         if(peer?.clientId===message.fromClient)await this.receive(peer,message);
+        if(generation!==this.generation)break;
         this.cursor=Math.max(this.cursor,message.id);
       }
       if(generation===this.generation&&Number.isSafeInteger(response.cursor))this.cursor=Math.max(this.cursor,response.cursor);
@@ -681,7 +692,7 @@ class VoiceRoom {
     }
     if(peer.remote===track&&peer.audio)return;
     this.resetOutput(peer);
-    const stream=new MediaStream([track]);peer.remote=track;peer.nativeBlocked=false;
+    const stream=new MediaStream([track]);peer.remote=track;peer.nativeBlocked=false;peer.stalledOutput=false;peer.outputProbeAt=0;peer.outputProbePackets=null;
     const audio=peer.audio=this.audioPool.pop()||el('audio');
     audio.setAttribute('playsinline','');audio.setAttribute('webkit-playsinline','');audio.autoplay=true;audio.preload='auto';
     audio.muted=true;audio.dataset.voiceAudio=peer.id;audio.srcObject=stream;this.audioBin.append(audio);
@@ -692,17 +703,29 @@ class VoiceRoom {
     };
     audio.onerror=()=>{if(valid()){peer.nativeBlocked=true;this.applyVolume(peer.id);this.paint();}};
     track.onunmute=()=>{if(valid()&&audio.paused)this.playRemote(peer,true);};
-    this.playRemote(peer);
+    this.applyVolumes();this.playRemote(peer);
   }
   pref(id){
     if(!this.volumes.has(id))this.volumes.set(id,{volume:1,muted:false});
     return this.volumes.get(id);
   }
-  applyVolume(id){
+  audibleSources(){
+    let n=0;
+    for(const [id,p] of this.peers){
+      const pref=this.pref(id);
+      if(p.audio && !pref.muted && pref.volume>0 && speakerAllowed(this.policy,id))n++;
+    }
+    return n;
+  }
+  applyVolumes(){
+    const count=this.audibleSources();
+    for(const id of this.peers.keys())this.applyVolume(id,count);
+  }
+  applyVolume(id,count=this.audibleSources()){
     const p=this.peers.get(id);if(!p?.audio)return;
     const pref=this.pref(id), permitted=speakerAllowed(this.policy,id)&&!this.context.offline&&!this.quotaBlocked&&this.lastSync>0&&Date.now()-this.lastSync<leaseMs;
     const volume=permitted&&!pref.muted&&!this.speakerMuted?pref.volume:0;
-    routeRemoteAudio(p,volume,this.audioContext);
+    routeRemoteAudio(p,volume,this.audioContext,preferMixedOutput(this.outputMode,count,p.stalledOutput));
   }
   resetOutput(p){
     this.releaseGraph(p.graph);p.graph=null;
@@ -718,7 +741,29 @@ class VoiceRoom {
     const p=this.peers.get(id);if(!p)return;
     this.peers.delete(id);this.resetOutput(p);
     p.pc.ontrack=p.pc.onicecandidate=p.pc.onconnectionstatechange=p.pc.oniceconnectionstatechange=null;p.pc.close();
-    this.outbox=this.outbox.filter(s=>s.to!==id);
+    this.outbox=this.outbox.filter(s=>s.to!==id);this.applyVolumes();
+  }
+  checkOutput(peer,level){
+    const audio=peer.audio,now=Date.now();
+    if(this.outputMode!=='auto'||!audio||peer.route!=='native'||audio.paused||audio.readyState>1||this.audioContext?.state!=='running'){
+      peer.outputWait=0;peer.outputProbePackets=null;return;
+    }
+    if(!peer.outputWait)peer.outputWait=now;
+    if(now-peer.outputWait<2200||peer.outputProbeAt>now)return;
+    peer.outputProbeAt=now+2600;
+    const recover=()=>{
+      if(this.peers.get(peer.id)!==peer||peer.audio!==audio||audio.readyState>1||peer.route!=='native'||this.outputMode!=='auto')return;
+      peer.stalledOutput=true;this.applyVolume(peer.id);this.paint();
+    };
+    // Some players stay at HAVE_METADATA while claiming to be playing. Either
+    // decoded speech or increasing inbound RTP confirms the source is alive.
+    if(level>.015){recover();return;}
+    peer.pc.getStats().then(report=>{
+      if(this.peers.get(peer.id)!==peer||peer.audio!==audio)return;
+      const packets=audioStats(report).received;
+      if(packets!=null&&peer.outputProbePackets!=null&&packets>peer.outputProbePackets)recover();
+      peer.outputProbePackets=packets;
+    }).catch(()=>{});
   }
   publishSpeaking(active){
     if(this.humanSpeaking===active)return;
@@ -746,7 +791,9 @@ class VoiceRoom {
     if(this.input&&!this.testing&&this.allowed())levels.set(this.me,ownLevel);
     for(const [id,p] of this.peers){
       if(p.checkAfter&&Date.now()>=p.checkAfter)this.checkConnection(p);
-      if(p.graph&&this.audioContext?.state==='running'&&speakerAllowed(this.policy,id))levels.set(id,this.level(p.graph));
+      if(p.graph&&this.audioContext?.state==='running'&&speakerAllowed(this.policy,id)){
+        const level=this.level(p.graph);levels.set(id,level);this.checkOutput(p,level);
+      }
     }
     if([...levels.values()].some(n=>n>.075))this.lastSpeechAt=Date.now();
     this.publishSpeaking(this.joined&&!this.quotaBlocked&&!!this.lastSpeechAt&&Date.now()-this.lastSpeechAt<800);
@@ -810,7 +857,7 @@ class VoiceRoom {
     this.panel.dataset.micState=this.busyMic?'requesting':this.testing?'testing':live?'live':'off';
     this.panel.dataset.micError=this.micError||'';
     this.panel.dataset.connection=this.quotaBlocked?'quota-paused':!this.joined?'out':!active?'paused':this.networkLost?'reconnecting':!this.lastSync?'joining':online?'connected':'waiting';
-    this.linkState.hidden=!this.joined||!active;
+    this.linkState.hidden=!this.joined||!active||!!this.quotaBlocked;
     const connected=online>0;this.linkState.textContent=connected?'✓':'…';
     this.linkState.title=t(connected?'ready':this.lastSync?'waiting':'linking');this.linkState.setAttribute('aria-label',this.linkState.title);
     let issue=(this.quotaBlocked?'quotaStop':this.error)||(this.networkLost?'network':this.needsMicTap&&can?'tapForMic':this.wasInterrupted&&!this.autoResume?'interruptedMic':'');
@@ -818,6 +865,9 @@ class VoiceRoom {
     else if(failed&&!issue)issue=hasRelay(this.iceServers)?'failed':'noRelay';
     else if(this.needsGesture&&!issue)issue='playBlocked';
     this.notice.hidden=!issue;this.notice.textContent=issue?t(issue):'';
+    this.mixOutput.value=this.outputMode;this.mixOutput.disabled=!(window.AudioContext||window.webkitAudioContext);
+    ['outputAuto','outputMixed','outputNative'].forEach((key,i)=>{this.mixOutput.options[i].textContent=t(key);});
+    this.mixLabel.textContent=t('outputChoice');this.mixHint.textContent=t('mixHelp');
     this.diagSummary.textContent=t('diagnostics');this.diagHelp.textContent=t('diagHelp');this.outputHelp.textContent=t('outputHelp');
     label(this.diagBtn,t('refreshDiagnostics'));label(this.reconnectBtn,t('retry'));
     this.reconnectBtn.disabled=!this.joined||!active||this.context.offline||!!this.quotaBlocked;
