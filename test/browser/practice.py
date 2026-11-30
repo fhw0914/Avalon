@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright, expect
 from table import control, set_language
+from round_checks import open_room_tool
 
 # This observes only what the real worker already posts to this seat. It never
 # reads the saved engine state, other seats' hands, or the membership token.
@@ -45,7 +46,17 @@ async def setup(browser, url, lang, audio=False, probe=None, interactive=False):
     await page.locator('#entry-form button[type=submit]').click()
     await expect(page.locator('.rt-seat.occupied')).to_have_count(5)
     await expect(page.locator('.rt-seat .rt-bot-badge')).to_have_count(4)
-    await control(page,'settings').click()
+    if not audio:
+        help_panel=await open_room_tool(page,'help')
+        await help_panel.locator('[data-room-action="rules"]').click()
+        book=page.locator('#avalon-handbook[open]')
+        await book.locator('[data-tab="roles"]').click()
+        await expect(book.locator('[role="tabpanel"] [data-role="merlin"]')).to_be_visible()
+        await book.locator('[data-close]').click()
+        await expect(help_panel).to_be_visible()
+        await help_panel.locator('[data-room-action="close"]').click()
+    room_settings=await open_room_tool(page,'settings')
+    await room_settings.locator('[data-settings-tab="ruleSettings"]').click()
     await page.locator('[data-room-input="revealSeconds"]').fill('2')
     await page.locator('[data-settings-tab="aiPlayers"]').click()
     await page.locator('[data-room-input="botSpeed"]').select_option('fast')

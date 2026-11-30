@@ -8,7 +8,7 @@ from pathlib import Path
 
 from playwright.async_api import async_playwright, expect
 
-from round_checks import records_tab, close_drawer
+from round_checks import records_tab, close_drawer, open_room_tool
 from table import control, enter, perform, set_language
 
 
@@ -104,7 +104,7 @@ async def run(url):
             assert sum(p['isBot'] for p in lobby['players']) == 4
             await expect(page.locator('.rt-seat .rt-bot-badge')).to_have_count(4)
             await assert_fits(page)
-            await control(page, 'settings').click()
+            await open_room_tool(page, 'settings')
             await page.locator('[data-settings-tab="aiPlayers"]').click()
             await page.locator('[data-room-input="botDifficulty"]').select_option('hard')
             saved = await perform(page, 'saveSettings', 'settings')

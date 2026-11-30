@@ -48,7 +48,18 @@ async function input(frame,selector,value) {
   for(const event of ['input','change']) el.dispatchEvent(new frame.contentWindow.Event(event,{bubbles:true}));
 }
 async function lang(frame,code) {
-  await click(frame,'#language');await click(frame,'[data-lang="'+code+'"]');
+  if ($(frame,'.v4-workspace')) {
+    const more='[data-shell-tools] '+action('moreTools');
+    const viaMore=Boolean($(frame,more)?.getClientRects().length);
+    if(viaMore)await click(frame,more);
+    const launch=viaMore?'dialog[open][data-modal=moreTools] ':'[data-shell-tools] ';
+    await click(frame,launch+action('prefs'));
+    await input(frame,'dialog[open][data-modal=prefs] [data-personal-language]',code);
+    await click(frame,'dialog[open][data-modal=prefs] '+action('close'));
+  } else {
+    await click(frame,'#language');
+    await click(frame,'#language-menu [data-lang="'+code+'"]');
+  }
   await wait(()=>doc(frame).documentElement.lang.startsWith(code),frame.title+' language was not applied.');
 }
 async function step(title,fn) {

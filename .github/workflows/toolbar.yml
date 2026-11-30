@@ -1,0 +1,64 @@
+name: Toolbar acceptance
+on:
+  push:
+    branches: [main, feature/toolbar-v7]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: toolbar-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  toolbar:
+    if: github.event.repository.visibility == 'public' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || github.head_ref != 'feature/toolbar-v7')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare local game and Chromium
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node scripts/prepare-speech.mjs
+          python -m pip install "playwright>=1.50,<2"
+          python -m playwright install --with-deps chromium
+      - name: Check bilingual menus, permissions, fullscreen and mobile navigation
+        env:
+          AVALON_DB: ':memory:'
+        run: |
+          node server/local.mjs --port 8787 > "$RUNNER_TEMP/room-game.log" 2>&1 &
+          game_pid=$!
+          trap 'kill "$game_pid" 2>/dev/null || true' EXIT
+          curl --retry 12 --retry-delay 1 --retry-connrefused --fail --silent http://127.0.0.1:8787/ -o /dev/null
+          python test/browser/toolbar.py http://127.0.0.1:8787/ --screenshots test-results
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/toolbar-v7'
+        with:
+          name: toolbar-screens
+          path: test-results/v7-*.png
+          if-no-files-found: error
+          retention-days: 1
+  publish-screenshots:
+    if: github.event.repository.visibility == 'public' && github.repository == 'fhw0914/Avalon' && github.event_name == 'push' && github.ref == 'refs/heads/feature/toolbar-v7'
+    needs: toolbar
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          name: toolbar-screens
+          path: captures
+      - name: Store the verified Chinese and English browser screenshots
+        run: bash evidence/test/browser/store-screenshots.sh toolbar "$GITHUB_WORKSPACE/captures" "$GITHUB_WORKSPACE/evidence"

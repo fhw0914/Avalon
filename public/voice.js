@@ -107,6 +107,9 @@ export function mountVoice(host,view,context) {
   }
   current.update(host,view,context);
 }
+export function personalVoiceFor(code,me){
+  return current?.code===code&&current.me===me?current:null;
+}
 if(typeof window!=='undefined'){
   window.addEventListener('pagehide',disconnectVoice);
   window.addEventListener('offline',()=>current?.loseLease());
@@ -122,6 +125,7 @@ export class VoiceRoom {
   constructor(code,me){
     this.code=code;this.me=me;this.peers=new Map();this.volumes=new Map();this.audioPool=[];this.humanSpeaking=false;
     this.outputMode='auto';this.devices=[];this.device='';this.speakerMuted=false;this.expanded=false;
+    this.outputs=[];this.outputDevice='';this.voiceVolume=1;this.rejoinOnReload=true;
     this.clientId='';this.epoch='';this.cursor=0;this.outbox=[];this.signalRetries=[];this.generation=0;
     this.iceServers=[];this.lastSync=0;this.needJoin=true;this.permission='unknown';
     this.joined=false;this.testing=false;this.busyMic=false;this.micSeq=0;
@@ -242,7 +246,7 @@ export class VoiceRoom {
   // Preferences are scoped to this tab, room and seat. A reload never opens a
   // browser permission prompt. It can restore a mic only after a local grant.
   savePreferences(){
-    try{sessionStorage.setItem(this.preferenceKey,JSON.stringify({joined:this.joined,auto:this.autoResume,
+    try{sessionStorage.setItem(this.preferenceKey,JSON.stringify({joined:this.joined,rejoin:this.rejoinOnReload,volume:this.voiceVolume,auto:this.autoResume,
       mic:this.micIntent,granted:this.micGranted,device:this.device,muted:this.speakerMuted,outputMode:this.outputMode}));}catch{}
   }
   restorePreferences(){
@@ -250,10 +254,12 @@ export class VoiceRoom {
     try{saved=JSON.parse(sessionStorage.getItem(this.preferenceKey));}catch{}
     if(!saved)return;
     this.outputMode=['mixed','native'].includes(saved.outputMode)?saved.outputMode:'auto';
+    this.rejoinOnReload=saved.rejoin!==false;
+    if(Number.isFinite(saved.volume))this.voiceVolume=Math.max(0,Math.min(1,saved.volume));
     this.device=typeof saved.device==='string'?saved.device:'';
     this.speakerMuted=saved.muted===true;this.advertiseMute();
     this.autoResume=saved.auto===true;this.micGranted=saved.granted===true;
-    if(!saved.joined)return;
+    if(!saved.joined||!this.rejoinOnReload)return;
     // Listening can be restored after this explicit previous opt-in. Browser
     // autoplay protection may separately require a tap to hear the first sound.
     this.micIntent=this.autoResume&&this.micGranted&&saved.mic===true;
@@ -344,7 +350,7 @@ export class VoiceRoom {
     // Begin the native output and AudioContext activation within the same tap.
     // The fallback starts only after the native output explicitly rejects.
     const activation=this.unlock();this.paint();
-    try{await audio.play();}
+    try{if(this.outputDevice)await audio.setSinkId(this.outputDevice);await audio.play();}
     catch{
       await activation;
       if(this.checkTone!==test)return;
@@ -412,8 +418,38 @@ export class VoiceRoom {
     }catch{failed();}
   }
   async scanDevices(){
-    try{this.devices=(await navigator.mediaDevices?.enumerateDevices()||[]).filter(d=>d.kind==='audioinput');}catch{this.devices=[];}
+    try{
+      const all=await navigator.mediaDevices?.enumerateDevices()||[];
+      this.devices=all.filter(d=>d.kind==='audioinput');
+      this.outputs=all.filter(d=>d.kind==='audiooutput');
+    }catch{this.devices=[];this.outputs=[];}
     this.paint();
+  }
+  supportsOutputSelection(){
+    const AC=window.AudioContext||window.webkitAudioContext;
+    return typeof window.HTMLMediaElement?.prototype.setSinkId==='function'&&
+      (!AC||typeof AC.prototype.setSinkId==='function');
+  }
+  async selectOutput(id){
+    if(!this.supportsOutputSelection())return false;
+    const previous=this.outputDevice;
+    if(id==='choose'){
+      const picked=await navigator.mediaDevices.selectAudioOutput();
+      id=picked.deviceId;
+      if(!this.outputs.some(d=>d.deviceId===id))this.outputs.push(picked);
+    }
+    await this.unlock();
+    if(current!==this)return false;
+    const targets=[this.audioContext,this.checkTone?.audio,...[...this.peers.values()].map(p=>p.audio)].filter(Boolean);
+    const probes=targets.length?targets:[el('audio')];
+    const withDevice=output=>Promise.allSettled(probes.map(target=>target.setSinkId(output)));
+    this.outputDevice=id;
+    if((await withDevice(id)).some(r=>r.status==='rejected')){
+      this.outputDevice=previous;
+      await Promise.allSettled([this.audioContext,this.checkTone?.audio,...[...this.peers.values()].map(p=>p.audio)].filter(Boolean).map(target=>target.setSinkId(previous)));
+      return false;
+    }
+    return true;
   }
   async readPermission(){
     try{
@@ -751,7 +787,13 @@ export class VoiceRoom {
     };
     audio.onerror=()=>{if(valid()){peer.nativeBlocked=true;this.applyVolume(peer.id);this.paint();}};
     track.onunmute=()=>{if(valid()&&audio.paused)this.playRemote(peer,true);};
-    this.playRemote(peer);
+    if(this.outputDevice||audio.sinkId){
+      const output=this.outputDevice;
+      audio.setSinkId(output).then(()=>{if(valid())this.playRemote(peer);},()=>{
+        if(!valid())return;
+        peer.nativeBlocked=true;this.applyVolume(peer.id);this.paint();
+      });
+    }else this.playRemote(peer);
   }
   pref(id){
     if(!this.volumes.has(id))this.volumes.set(id,{volume:1,muted:false});
@@ -760,7 +802,7 @@ export class VoiceRoom {
   applyVolume(id){
     const p=this.peers.get(id);if(!p?.audio)return;
     const pref=this.pref(id), permitted=speakerAllowed(this.policy,id)&&!this.context.offline&&!this.quotaBlocked&&this.lastSync>0&&Date.now()-this.lastSync<leaseMs;
-    const volume=permitted&&!pref.muted&&!this.speakerMuted?pref.volume:0;
+    const volume=permitted&&!pref.muted&&!this.speakerMuted?pref.volume*this.voiceVolume:0;
     routeRemoteAudio(p,volume,this.audioContext,this.outputMode);
   }
   resetOutput(p){
@@ -912,6 +954,7 @@ export class VoiceRoom {
     this.testingHint.textContent=t(this.testing?'testing':'privateTest');this.privacy.textContent=t('privacy');
     this.tally.textContent=t('peers')+' · '+online;this.tally.dataset.count=String(online);
     this.tally.hidden=!listening;this.renderMixer();
+    this.onPersonalUpdate?.();
   }
   async diagnose(){
     if(this.collectingStats||!this.detail.open||!this.diag.open)return;
