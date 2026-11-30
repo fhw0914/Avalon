@@ -1,3 +1,4 @@
+import {quotaCache,quotaError,isQuotaError,roomForPath} from './quota-client.js';
 import {openRoomChannel} from './room-channel.js';
 import {icon} from './icons.js';
 import {translate} from './strings.js';
@@ -14,6 +15,88 @@ const store = {
   set(k,v) { try { localStorage.setItem('avalon.'+k,v); } catch { /* browser may block persistence */ } },
   remove(k) { try { localStorage.removeItem('avalon.'+k); } catch { /* unavailable */ } }
 };
+const budget=quotaCache(store,new URL(api||location.origin).host);
+let resetTimer,appliedStop='',lastStage=null,reopenAfterBudget;
+const httpInFlight=new Map();
+function paused(){
+  const items=budget.read(session?.code);
+  return !session?.local && !!(items.QUOTA_STOPPED||items.QUOTA_ROOM_DORMANT);
+}
+function budgetMessage(data,room) {
+  if(isQuotaError(data?.error)) {budget.record(data,room);syncBudget();}
+}
+function stopFor(path,body) {
+  const code=budget.forPath(path,body);
+  if(!code)return;
+  syncBudget();
+  throw quotaError({error:code,...budget.read(roomForPath(path))[code]});
+}
+function syncBudget() {
+  const items=budget.read(session?.code);
+  const code=!session?.local && ['QUOTA_STOPPED','QUOTA_ROOM_DORMANT','QUOTA_OPTIONAL'].find(scope=>items[scope]);
+  const signature=code?JSON.stringify([code,items[code].resetAt,code==='QUOTA_ROOM_DORMANT'?session?.code:items[code].reason]):'';
+  const previous=appliedStop,changed=signature!==previous;
+  appliedStop=signature;
+  if(changed && code) {
+    const stop=items[code];
+    window.dispatchEvent(new CustomEvent('avalon:quota-stop',{detail:{resetAt:stop.resetAt}}));
+    for(const [controller,path] of httpInFlight) {
+      if(code==='QUOTA_STOPPED' || code==='QUOTA_ROOM_DORMANT' && roomForPath(path)===session?.code || code==='QUOTA_OPTIONAL' && path.endsWith('/voice'))controller.abort();
+    }
+    if(code!=='QUOTA_OPTIONAL') {
+      clearTimeout(pollTimer);roomChannel?.close(code);roomChannel=null;reopenAfterBudget=null;closeMedia();
+      if(dialog.open) dialog.close();
+      if(session)showRestore();
+    } else {
+      disconnectVoice();
+      if(view)queueMicrotask(paintRoom);
+    }
+  }
+  paintBudget(items);
+  if(changed && previous && session && !session.local && !items.QUOTA_STOPPED && !items.QUOTA_ROOM_DORMANT) {
+    if(!roomChannel){reopenAfterBudget=session;refresh();}
+    else if(view)paintRoom();
+  }
+}
+function observeStage(data) {
+  const q=data?.quota;
+  if(!q||!['normal','warning','restricted','optional-off','admission-closed','stopped'].includes(q.stage)) return;
+  const before=lastStage;
+  lastStage=q.stage==='normal'?null:q;
+  // Every successful authoritative response can also report a threshold crossing.
+  // Stop eligibility immediately, including active media, before its next heartbeat.
+  const scopes={restricted:['QUOTA_CREATE'],'optional-off':['QUOTA_OPTIONAL'],
+    'admission-closed':['QUOTA_OPTIONAL','QUOTA_ADMISSION'],stopped:['QUOTA_STOPPED']};
+  let changed=false;
+  for(const code of scopes[q.stage]||[]) {
+    if(!budget.read()[code])changed=budget.record({error:code,reason:'reported-stage',resetAt:q.resetAt})||changed;
+  }
+  if(changed)syncBudget();
+  else if(before?.stage!==lastStage?.stage || before?.resetAt!==lastStage?.resetAt)paintBudget();
+}
+function paintBudget(items=budget.read(session?.code)){
+  clearTimeout(resetTimer);
+  if(lastStage?.resetAt && lastStage.resetAt<=Date.now()) lastStage=null;
+  const el=byId('quota-notice'),code=items.QUOTA_STOPPED?'QUOTA_STOPPED':Object.keys(items)[0];
+  el.hidden=(!code&&!lastStage)||!!session?.local;el.replaceChildren();
+  if(!el.hidden) {
+    const stageText={warning:'quotaWarning',restricted:'QUOTA_CREATE','optional-off':'QUOTA_OPTIONAL','admission-closed':'QUOTA_ADMISSION',stopped:'QUOTA_STOPPED'};
+    const message=document.createElement('strong');message.textContent=t(code||stageText[lastStage.stage]);el.append(message);
+    const stop=code?items[code]:lastStage;
+    const detail=document.createElement('span');
+    if(stop.resetAt)detail.textContent=t('quotaReset')+' '+new Date(stop.resetAt).toLocaleString(lang==='zh'?'zh-CN':'en');
+    else if(stop.reason==='sites-window-ended')detail.textContent=t('quotaWindow');
+    else detail.textContent=t('quotaManual');
+    el.append(detail);
+    if(code && stop.resetAt===null && stop.reason!=='sites-window-ended'){
+      const retry=document.createElement('button');retry.className='foot-guide';retry.textContent=t('quotaRecheck');
+      retry.onclick=()=>{budget.clearManual(code);syncBudget();};
+      el.append(retry);
+    }
+  }
+  const next=Math.min(budget.nextChange(items)??Infinity,lastStage?.resetAt??Infinity);
+  if(Number.isFinite(next))resetTimer=setTimeout(syncBudget,Math.min(2147483000,Math.max(1,next-Date.now()+1)));
+}
 let lang = store.get('language')==='en'?'en':'zh';
 let roomChannel, refreshOwner, desiredRevision=-1;
 let session = null, view = null, revision = -1, pollTimer, delay = 0, showingOffline = false;
@@ -51,7 +134,8 @@ function header() {
   byId('fullscreen').setAttribute('aria-label',t(fullscreen?'exitFull':'full'));
   byId('fullscreen').title=t(fullscreen?'exitFull':'full');
   byId('language-menu').querySelectorAll('[data-lang]').forEach(b=>b.setAttribute('aria-current',String(b.dataset.lang===lang)));
-  byId('footer').innerHTML='<span class="foot-name">AVALON</span><button class="foot-guide" data-nav="guide">'+t('guide')+'</button>';
+  byId('footer').innerHTML='<span class="foot-name">AVALON</span><button class="foot-guide" data-nav="guide">'+t('guide')+'</button><a class="foot-guide" href="./admin.html">'+t('quotaAdmin')+'</a>';
+  paintBudget();
 }
 function setLanguage(next) {
   if(!['zh','en'].includes(next)) return;
@@ -72,6 +156,7 @@ function landing() {
   byId('create-room').onclick=()=>openEntry('create');
   byId('join-room').onclick=()=>openEntry('join');
   byId('practice-room').onclick=()=>hasPractice()?reopenPractice():openEntry('practice');
+  paintBudget();
   if(reserve) byId('resume-seat').onclick=()=>resume(reserve);
 }
 function openEntry(mode,code='') {
@@ -95,24 +180,39 @@ function paintForm(values) {
 }
 async function request(path,{method='GET',body,token}={}) {
   if(path.startsWith('/api/rooms/practice/'))return practiceRequest(path,{method,body,token});
+  stopFor(path,body);
   if(session && roomChannel?.ready && token===session.token){
     const base='/api/rooms/'+session.code+'/';
     const op=method==='GET'&&path===base+'state'?'state':method==='POST'&&path===base+'voice'?'voice':null;
     if(op) {
-      try {return await roomChannel.read(op,body);}
-      catch(error){if(error.message!=='NETWORK')throw error;}
+      try {const data=await roomChannel.read(op,body);observeStage(data);return data;}
+      catch(error){stopFor(path,body);if(error.message!=='NETWORK')throw error;}
     }
   }
+  stopFor(path,body);
   const headers={};
   if(token) headers.Authorization='Bearer '+token;
   if(body) headers['Content-Type']='application/json';
-  let res;
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
+  httpInFlight.set(controller,path);
+  let res,payload;
   try {
-    res=await fetch(api+path,{method,headers,body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(12000)});
-  } catch {throw new Error('NETWORK');}
-  let payload;
-  try {payload=await res.json();} catch {throw new Error('UNAVAILABLE');}
-  if(!res.ok) throw new Error(payload.error||'UNAVAILABLE');
+    res=await fetch(api+path,{method,headers,body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'omit',signal:controller.signal});
+    try { payload=await res.json(); } catch { payload=null; }
+  } catch {stopFor(path,body);throw new Error('NETWORK');}
+  finally {clearTimeout(timeout);httpInFlight.delete(controller);}
+  if(!res.ok) {
+    const providerQuota=res.status===402 || res.status===429 && !['RATE_LIMIT','CHAT_TOO_FAST'].includes(payload?.error);
+    if(providerQuota && !isQuotaError(payload?.error)){
+      const delay=res.headers.get('Retry-After');
+      const resetAt=delay && (/^\d+$/.test(delay)?Date.now()+Number(delay)*1000:Date.parse(delay));
+      payload={error:'QUOTA_STOPPED',resetAt:Number.isFinite(resetAt)?resetAt:null,reason:'provider-limit'};
+    }
+    if(isQuotaError(payload?.error)){budgetMessage(payload,roomForPath(path));throw quotaError(payload);}
+    throw new Error(payload?.error||'UNAVAILABLE');
+  }
+  if(!payload) throw new Error('UNAVAILABLE');
+  observeStage(payload);
   return payload;
 }
 async function enter(e) {
@@ -145,7 +245,7 @@ async function enter(e) {
     store.set('nickname',name);
     const seat={token:data.token,code:data.code,playerId:data.playerId};
     store.set(seatKey(data.code),JSON.stringify(seat));dialog.close();resume(seat,data);
-  } catch(e) {formError=e.message;formBusy=false;paintForm(fields);}
+  } catch(e) {formBusy=false;if(paused()){if(dialog.open)dialog.close();paintBudget();return;}formError=e.message;paintForm(fields);}
 }
 function usePractice(data) {
   resume({code:data.code,token:data.token,playerId:data.playerId,local:true},data);
@@ -158,6 +258,11 @@ async function reopenPractice() {
   } catch(e){roomUrl(null);landing();toast(t(e.message));}
 }
 function showRestore() {
+  if(paused()){
+    byId('footer').hidden=false;
+    main.innerHTML='<section class="restore-panel"><h2>'+t('quotaSeatSaved')+'</h2><button class="outline-btn" id="restore-back">'+t('back')+'</button></section>';
+    byId('restore-back').onclick=()=>detach(false);paintBudget();return;
+  }
   byId('footer').hidden=true;
   main.innerHTML='<section class="restore-panel"><h2>'+t(showingOffline?'offline':'restoring')+'</h2><div class="restore-actions"><button class="outline-btn" id="restore-back">'+t('back')+'</button>'+(showingOffline?'<button class="brass-btn" id="restore-retry">'+t('retry')+'</button>':'')+'</div></section>';
   byId('restore-back').onclick=()=>detach(false);const retry=byId('restore-retry');if(retry)retry.onclick=()=>refresh();
@@ -167,20 +272,24 @@ function closeMedia() {
   const room=byId('room-root');
   if(room)clearRoomMedia(room);
 }
-window.addEventListener('pagehide',()=>{closeMedia();roomChannel?.close();});
-window.addEventListener('pageshow',e=>{if(e.persisted&&session&&!session.local)startChannel(session);});
+window.addEventListener('pagehide',()=>{if(paused())syncBudget();closeMedia();roomChannel?.close();roomChannel=null;});
+window.addEventListener('pageshow',e=>{if(e.persisted){syncBudget();if(session&&!session.local&&!paused()&&!roomChannel)startChannel(session);}});
 function startChannel(seat) {
-  roomChannel?.close();
-  roomChannel=openRoomChannel(api,seat,data=>{if(session===seat)accept(data);},rev=>{
+  roomChannel?.close();roomChannel=null;if(paused())return;
+  roomChannel=openRoomChannel(api,seat,data=>{if(session===seat){observeStage(data);accept(data);}},rev=>{
     if(session!==seat||rev<=revision)return;
     desiredRevision=Math.max(desiredRevision,rev);
     if(refreshOwner!==seat){clearTimeout(pollTimer);pollTimer=setTimeout(refresh,50);}
-  });
+  },(msg,op)=>{
+    if(session!==seat)return;
+    if((op==='open'||op==='state')&&['ACCESS','ROOM_NOT_FOUND'].includes(msg.error)){detach(true);toast(t('noSeat'));return;}
+    budgetMessage(msg,seat.code);
+  },op=>session===seat&&!budget.forPath('/api/rooms/'+seat.code+'/'+(op==='voice'?'voice':'state')));
 }
 function resume(seat,data) {
   if(session && session!==seat)closeMedia();
-  roomChannel?.close();roomChannel=null;desiredRevision=-1;
-  session=seat;view=null;revision=-1;delay=0;showingOffline=false;
+  roomChannel?.close();roomChannel=null;reopenAfterBudget=null;desiredRevision=-1;
+  session=seat;appliedStop='';view=null;revision=-1;delay=0;showingOffline=false;
   if(!seat.local)startChannel(seat);
   if(!seat.local){store.set('active',seat.code);store.remove('reserve');}
   roomUrl(seat.code);clearTimeout(pollTimer);
@@ -191,6 +300,7 @@ function toast(msg) {
   toastTimer=setTimeout(()=>el.hidden=true,3300);
 }
 function paintRoom() {
+  if(paused()){showRestore();return;}
   if(!view)return;
   byId('footer').hidden=true;
   if(!byId('room-root')) main.innerHTML='<div id="net-state" role="status"></div><div id="room-root"></div>';
@@ -201,22 +311,24 @@ function paintRoom() {
     return request(path,{...options,token:active.token});
   };
   renderRoom(byId('room-root'),view,{lang,act,leave,rules:()=>guide(),toast,refresh,session,settings:{},
-    mountVoice:active.local?null:mountVoice,voiceRequest,local:!!active.local,offline:showingOffline});
+    mountVoice:active.local||budget.read().QUOTA_OPTIONAL?null:mountVoice,voiceRequest,local:!!active.local,offline:showingOffline});
 }
 function accept(data) {
   if(!session||data.code!==session.code||data.playerId!==session.playerId||data.revision<revision||!data.state)return;
+  if(paused()){syncBudget();return;}
   const needsHeader = !view || view.code!==data.state.code;
   revision=data.revision;view=data.state;
   if(needsHeader)header();
   paintRoom();
 }
 function schedule() {
-  clearTimeout(pollTimer);if(!session)return;
+  clearTimeout(pollTimer);if(!session||paused())return;
   const interval=document.hidden?12000:session.local?650:roomChannel?.ready?2600:3000;
   pollTimer=setTimeout(refresh,delay||((desiredRevision>revision)?60:interval));
 }
 async function refresh() {
   clearTimeout(pollTimer);
+  if(paused()){syncBudget();return;}
   const active=session;if(!active||refreshOwner===active)return;
   refreshOwner=active;
   try {
@@ -224,14 +336,16 @@ async function refresh() {
     if(session!==active)return;
     if(showingOffline)toast(t('backOnline'));
     delay=0;showingOffline=false;accept(data);
+    if(reopenAfterBudget===active){reopenAfterBudget=null;if(!paused())startChannel(active);}
   } catch(e) {
     if(session!==active)return;
     if(['ACCESS','ROOM_NOT_FOUND'].includes(e.message)){detach(true);toast(t('noSeat'));return;}
+    if(paused()){showRestore();return;}
     showingOffline=true;delay=Math.min(12000,Math.max(2300,delay*2));if(view)paintRoom();else showRestore();
   } finally {if(refreshOwner===active)refreshOwner=null;if(session===active)schedule();}
 }
 function detach(forgetSeat) {
-  closeMedia();roomChannel?.close();roomChannel=null;desiredRevision=-1;
+  closeMedia();roomChannel?.close();roomChannel=null;reopenAfterBudget=null;desiredRevision=-1;
   if(session?.local)closePractice();
   else if(session) {
     if(forgetSeat){store.remove(seatKey(session.code));if(store.get('reserve')===session.code)store.remove('reserve');}
@@ -259,11 +373,11 @@ async function send(type,fields) {
 }
 async function act(type,fields={}) {
   try{return await send(type,fields);}
-  catch(e){toast(t(e.message));await refresh();throw e;}
+  catch(e){toast(t(e.message));if(!isQuotaError(e.message))await refresh();throw e;}
 }
 async function leave() {
   try {const data=await send('leave',{});detach(!data.state);}
-  catch(e){toast(t(e.message));await refresh();}
+  catch(e){toast(t(e.message));if(!isQuotaError(e.message))await refresh();}
 }
 function navigate(key) {
   if(key==='guide')guide();
@@ -288,7 +402,8 @@ dialog.addEventListener('close',()=>{formMode=null;formBusy=false;formError='';}
 document.addEventListener('keydown',e=>{if(e.key==='Escape')setMenu(false)});
 window.addEventListener('avalon:language',e=>setLanguage(e.detail));
 document.addEventListener('fullscreenchange',header);
-document.addEventListener('visibilitychange',()=>{if(session)refresh()});
+document.addEventListener('visibilitychange',()=>{syncBudget();if(session&&!paused())refresh()});
+window.addEventListener('storage',e=>{if(e.key===null||e.key==='avalon.'+budget.key)syncBudget();});
 window.addEventListener('online',()=>{if(session)refresh()});
 header();
 const restore=savedSeat(inviteAtLoad||store.get('active'));
