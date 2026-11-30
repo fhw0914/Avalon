@@ -185,5 +185,10 @@
     await Promise.all([...contexts].map(ctx=>ctx.suspend()));
     return [...contexts].map(ctx=>ctx.state);
   }
-  window.__qaAudio={probe,stats:headerStats,gainFor,suspendReceiverContexts,mediaPaths,lifecycle};
+  function playbackRoute(id){
+    const el=document.querySelector('audio[data-voice-audio="'+id+'"]');
+    const states=(sources.get(el?.srcObject)||[]).filter(node=>node.context!==context).map(node=>node.context.state);
+    return {route:el?.dataset.outputRoute??null,states};
+  }
+  window.__qaAudio={probe,stats:headerStats,gainFor,suspendReceiverContexts,playbackRoute,mediaPaths,lifecycle};
 })();

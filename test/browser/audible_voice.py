@@ -128,6 +128,14 @@ async def run(url,mode,directory):
                         print('PulseAudio output streams:',json.dumps(outputs),flush=True)
                         print('Output-path diagnostics (no addresses or credentials):',json.dumps(readings),flush=True)
                         raise
+                    if mode=='sequential' and len(senders)==1:
+                        sender=seats[next(iter(senders))]
+                        routes=await asyncio.gather(*(p.page.evaluate('id => __qaAudio.playbackRoute(id)',sender.pid)
+                                                   for p in seats if p!=sender))
+                        assert any('running' in p['states'] for p in routes),routes
+                        for p in routes:
+                            expected='webaudio' if 'running' in p['states'] else 'native'
+                            assert p['route']==expected,(label,expected,p)
                 await heard(all_senders,'lobby: 12 directional speaker paths across two phone and two desktop viewports')
                 peer_types=[]
                 for p in seats:

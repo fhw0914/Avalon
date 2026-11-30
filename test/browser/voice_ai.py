@@ -28,15 +28,18 @@ class Client:
         self.auth = {'Authorization': 'Bearer ' + session['token']}
 
     async def state(self):
-        response = await self.ctx.request.get(f'{self.api}/api/rooms/{self.code}/state', headers=self.auth)
+        response = await self.ctx.request.get(f'{self.api}/api/rooms/{self.code}/state', headers=self.auth, max_retries=1)
         assert response.ok, f'State request returned {response.status}'
         return (await response.json())['state']
 
     async def act(self, kind, view=None, **data):
         if view:
             data['phaseId'] = view['phaseId']
+        # A keep-alive socket can reset after the server committed a move.
+        # Playwright retries that transport error once using the same payload.
+        packet_to_send={'requestId':uuid.uuid4().hex, 'action':{'type':kind, **data}}
         response = await self.ctx.request.post(f'{self.api}/api/rooms/{self.code}/action',
-            headers=self.auth, data={'requestId': uuid.uuid4().hex, 'action': {'type':kind, **data}})
+            headers=self.auth, data=packet_to_send, max_retries=1)
         packet = await response.json()
         assert response.ok, f'{kind} returned HTTP {response.status} {packet.get("error")}'
         return packet['state']
