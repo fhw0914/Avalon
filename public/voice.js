@@ -1,4 +1,5 @@
 import {canListen as fresh, speakerAllowed, transceiverDirection, channelLabel} from './voice-policy.js';
+import {routeRemoteAudio,candidateMessage,matchesIceDescription,audioStats,hasRelay,directIceServers} from './voice-media.js';
 // The authenticated signaling service decides who may share a connection. Audio
 // travels directly through WebRTC (or a configured relay), never via room chat.
 const strings = {
@@ -18,6 +19,13 @@ const strings = {
   autoResume: ['轮到我时自动恢复开麦','Automatically resume my mic'],
   resumeHelp: ['仅在我开过麦且房间允许时恢复，包括重新连接、私聊或公开复盘。手动关麦始终优先。','After I enable my mic, reopen it in permitted turns, after reconnecting, or in private and public debrief channels. Muting it keeps it off.'],
   cancelMic: ['取消待开麦','Keep mic off'], cancelRequest:['取消开麦请求','Cancel mic request'], speakerTest: ['测试扬声器','Test speakers'], testPlaying: ['正在播放测试音','Playing test sound'],
+  diagnostics:['连接诊断','Connection diagnostics'], refreshDiagnostics:['更新诊断','Refresh diagnostics'],
+  diagHelp:['仅在此设备显示。RTP 包反映网络收发，采样反映接收端处理。播放器状态不能测量实际扬声器音量。','Shown only on this device. Packets describe network traffic, samples describe received audio, and player status cannot measure physical speaker volume.'],
+  diagNoPeers:['暂无已获准的语音连接。','No authorized peer connection yet.'], transport:['连接','Connection'], path:['路径','Path'], packets:['RTP 包（发 / 收）','RTP packets (sent / received)'], samples:['接收采样','Received samples'], codec:['编码（发 / 收）','Codec (out / in)'], renderer:['本机输出','Local output'],
+  routeNative:['原生播放器','Inline player'],routeGraph:['Web Audio 输出','Web Audio output'],routeMuted:['已静音','Muted'],routeBlocked:['需要恢复播放','Playback needs attention'],routeNone:['等待音轨','Waiting for track'],playing:['播放中','Playing'],paused:['暂停','Paused'],
+  outputHelp:['请检查系统音量、静音和蓝牙耳机/扬声器输出。锁屏后返回若无声，可点击恢复播放。','Check system volume and the selected speaker or Bluetooth headset. If returning from a locked screen is silent, tap Enable playback.'],
+  noRelay:['直连未建立，当前没有中继。请尝试其他网络后重新连接；也可以使用文字。','Direct connection failed and no relay is available. Try another network, then reconnect, or use chat.'],
+  quotaStop:['免费额度保护已暂停语音。','Voice is paused by the free-service limit.'],
   privacyStatus: ['设备与连接','Devices and connection'], localMixer: ['玩家音量','Player volume'],
   stopped: ['麦克风关闭','Mic off'], pendingMic: ['发言权恢复后可开麦','Mic paused by the game'],
   skipAbsent:['跳过无响应的发言者','Skip unresponsive speaker'],
@@ -95,14 +103,17 @@ export function mountVoice(host,view,context) {
 if(typeof window!=='undefined'){
   window.addEventListener('pagehide',disconnectVoice);
   window.addEventListener('offline',()=>current?.loseLease());
+  window.addEventListener('avalon:quota-stop',e=>current?.pauseQuota(e.detail?.resetAt));
   window.addEventListener('online',()=>current?.context?.refresh?.());
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)current?.foreground();});
+  window.addEventListener('pageshow',e=>{if(e.persisted)current?.foreground();});
   window.addEventListener('avalon:voice-handoff',()=>current?.suspendHandoff());
   window.addEventListener('avalon:voice-handoff-rejected',()=>{if(current){current.handoffEpoch='';current.schedule(0);current.paint();}});
 }
 
 class VoiceRoom {
   constructor(code,me){
-    this.code=code;this.me=me;this.peers=new Map();this.volumes=new Map();
+    this.code=code;this.me=me;this.peers=new Map();this.volumes=new Map();this.audioPool=[];this.humanSpeaking=false;
     this.devices=[];this.device='';this.speakerMuted=false;this.expanded=false;
     this.clientId='';this.epoch='';this.cursor=0;this.outbox=[];this.generation=0;
     this.iceServers=[];this.lastSync=0;this.needJoin=true;this.permission='unknown';
@@ -126,6 +137,7 @@ class VoiceRoom {
       this.switchEpoch(next);
     }else this.policy=next;
     this.watchClock();
+    if(this.quotaBlocked&&Number.isFinite(this.quotaBlocked)&&Date.now()>=this.quotaBlocked&&!context.offline){this.quotaBlocked=0;this.error='';}
     if(first)this.restorePreferences();
     if(context.offline&&this.joined)this.loseLease();
     if(this.joined&&!this.pollTimer&&!this.inFlight&&fresh(this.policy))this.schedule(0);
@@ -172,17 +184,22 @@ class VoiceRoom {
     this.mixHeading=el('h3');peers.append(this.mixHeading);
     this.tally=el('span','av-voice-peer-count');this.tally.dataset.voiceOnline='';peers.append(this.tally);
     this.mixer=el('div','av-peer-list');content.append(this.mixer);
+    this.diag=el('details','av-voice-diag');this.diag.dataset.voiceDiagnostics='';content.append(this.diag);
+    this.diagSummary=el('summary');this.diagHelp=el('p','av-voice-small');this.diagRows=el('div','av-voice-diag-rows');
+    this.diag.append(this.diagSummary,this.diagHelp,this.diagRows);this.diagBtn=button(this.diag,'diagnose');
+    this.diag.addEventListener('toggle',()=>{if(this.diag.open)this.diagnose();});
+    this.outputHelp=el('p','av-voice-small');content.append(this.outputHelp);this.reconnectBtn=button(content,'reconnect');
     this.privacy=el('p','av-voice-small');content.append(this.privacy);
     this.skipBtn=button(content,'skipAbsent');this.exitBtn=button(content,'leave');
     this.detailNotice=el('p','av-voice-notice');this.detailNotice.setAttribute('role','status');content.append(this.detailNotice);
-    this.audioBin=el('div','av-voice-media');this.audioBin.hidden=true;document.body.append(dialog,this.audioBin);
+    this.audioBin=el('div','av-voice-media');this.audioBin.setAttribute('aria-hidden','true');document.body.append(dialog,this.audioBin);
     dialog.addEventListener('close',()=>{this.expanded=false;if(this.testing)this.stopInput();this.stopTestTone();this.paint();});
     dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();}});
     const click=e=>{
       const key=e.target.closest('[data-voice-action]')?.dataset.voiceAction;
       if(key)this.action(key).catch(()=>{this.error='captureError';this.paint();});
       const id=e.target.closest('[data-voice-mute]')?.dataset.voiceMute;
-      if(id){const pref=this.pref(id);pref.muted=!pref.muted;this.applyVolume(id);this.renderMixer(true);}
+      if(id){const pref=this.pref(id);pref.muted=!pref.muted;this.applyVolume(id);if(!pref.muted&&this.peers.get(id)?.audio)this.playRemote(this.peers.get(id),true);this.renderMixer(true);}
     };
     p.addEventListener('click',click);dialog.addEventListener('click',click);
     this.auto.addEventListener('change',()=>{
@@ -194,7 +211,7 @@ class VoiceRoom {
     });
     this.mixer.addEventListener('input',e=>{
       const id=e.target.dataset.voiceVolume;
-      if(id){this.pref(id).volume=Number(e.target.value)/100;this.applyVolume(id);}
+      if(id){const p=this.peers.get(id),before=p?.route;this.pref(id).volume=Number(e.target.value)/100;this.applyVolume(id);if(p?.audio&&before==='muted'&&this.pref(id).volume>0)this.playRemote(p,true);}
     });
   }
   // Preferences are scoped to this tab, room and seat. A reload never opens a
@@ -210,10 +227,10 @@ class VoiceRoom {
     this.device=typeof saved.device==='string'?saved.device:'';
     this.speakerMuted=saved.muted===true;this.advertiseMute();
     this.autoResume=saved.auto===true;this.micGranted=saved.granted===true;
-    if(!saved.joined||!this.autoResume||!this.micGranted)return;
+    if(!saved.joined)return;
     // Listening can be restored after this explicit previous opt-in. Browser
     // autoplay protection may separately require a tap to hear the first sound.
-    this.micIntent=saved.mic===true;
+    this.micIntent=this.autoResume&&this.micGranted&&saved.mic===true;
     this.unlock().catch(()=>{});this.enter();
   }
   maybeCapture(){
@@ -246,12 +263,14 @@ class VoiceRoom {
       if(!this.detail.open){this.detail.showModal();this.expanded=true;this.scanDevices();this.readPermission();}
     }else if(key==='close'){
       this.detail.close();
-    }else if(key==='join'||key==='joinMic'||key==='retry'){
-      const epoch=this.epoch;
+    }else if(key==='diagnose'){
+      await this.diagnose();
+    }else if(key==='join'||key==='joinMic'||key==='retry'||key==='reconnect'){
+      const epoch=this.epoch,restoreLive=key==='reconnect'&&this.micIntent&&!!this.input&&!this.testing;
       await this.unlock();
       if(current!==this||epoch!==this.epoch||!fresh(this.policy))return;
       this.enter();
-      if(key==='joinMic'&&this.policy?.canSend){this.micIntent=true;this.pendingEpoch=this.epoch;}
+      if((key==='joinMic'||restoreLive)&&this.policy?.canSend){this.micIntent=true;this.pendingEpoch=this.epoch;}
       this.savePreferences();
     }else if(key==='leave'){
       this.exit();this.detail.close();
@@ -274,7 +293,7 @@ class VoiceRoom {
     }else if(key==='speakerTest'){
       await this.speakerTest();
     }else if(key==='playback'){
-      await this.unlock();this.replay();
+      await this.unlock();
     }else if(key==='skipAbsent'&&this.view.discussion?.canSkip){
       await this.context.act('skipAbsentSpeaker',{epoch:this.epoch,phaseId:this.view.phaseId});
     }
@@ -303,19 +322,52 @@ class VoiceRoom {
   async unlock(){
     const AC=window.AudioContext||window.webkitAudioContext;
     if(AC&&!this.audioContext){
-      try{this.audioContext=new AC();}catch{/* element playback remains available */}
+      try{
+        this.audioContext=new AC();
+        this.audioContext.onstatechange=()=>{
+          if(current!==this)return;
+          for(const [id,peer] of this.peers){
+            if(peer.mixedInput&&this.audioContext.state!=='running'&&this.sendTrack)this.setSender(peer,this.sendTrack);
+            this.applyVolume(id);
+          }
+          this.paint();
+        };
+      }catch{/* The native inline media route remains available. */}
     }
+    // Invoke both activation-gated APIs inside the original gesture, before any
+    // promise or timeout. Some mobile browsers grant activation per element.
+    this.replay();
     if(this.audioContext&&this.audioContext.state!=='running'){
       let timer;
       try{await Promise.race([this.audioContext.resume(),new Promise(resolve=>{timer=setTimeout(resolve,1400);})]);}
-      catch{/* Mobile browsers may require another explicit playback gesture. */}
+      catch{/* The explicit resume control remains available if both routes fail. */}
       finally{clearTimeout(timer);}
     }
-    this.replay();
   }
   replay(){
-    this.needsGesture=false;
-    for(const peer of this.peers.values())if(peer.audio)peer.audio.play().catch(()=>{if(current===this){this.needsGesture=true;this.paint();}});
+    for(const peer of this.peers.values())if(peer.audio)this.playRemote(peer,true);
+  }
+  foreground(){
+    if(!this.joined||this.quotaBlocked)return;
+    if(this.lastSync&&Date.now()-this.lastSync>=leaseMs){this.loseLease();return;}
+    this.unlock().catch(()=>{});
+    for(const p of this.peers.values())this.checkConnection(p);
+  }
+  playRemote(peer,retry=false){
+    const audio=peer.audio;
+    if(!audio)return;
+    if(retry)peer.nativeBlocked=false;
+    this.applyVolume(peer.id);
+    const attempt=(peer.playAttempt||0)+1;peer.playAttempt=attempt;
+    const valid=()=>this.peers.get(peer.id)===peer&&peer.audio===audio&&peer.playAttempt===attempt;
+    const failed=()=>{
+      if(!valid())return;peer.nativeBlocked=true;this.applyVolume(peer.id);
+      if(peer.route==='webaudio'){try{audio.play()?.catch(()=>{});}catch{}}
+      this.paint();
+    };
+    try{
+      Promise.resolve(audio.play()).then(()=>{if(valid())this.paint();},failed);
+    }catch{failed();}
   }
   async scanDevices(){
     try{this.devices=(await navigator.mediaDevices?.enumerateDevices()||[]).filter(d=>d.kind==='audioinput');}catch{this.devices=[];}
@@ -328,7 +380,7 @@ class VoiceRoom {
     }catch{this.permission='unknown';}
     this.paint();
   }
-  allowed(){return this.joined&&this.lastSync>0&&Date.now()-this.lastSync<leaseMs&&!this.context.offline&&this.handoffEpoch!==this.epoch&&this.policy?.canSend&&speakerAllowed(this.policy,this.me);}
+  allowed(){return !this.quotaBlocked&&this.joined&&this.lastSync>0&&Date.now()-this.lastSync<leaseMs&&!this.context.offline&&this.handoffEpoch!==this.epoch&&this.policy?.canSend&&speakerAllowed(this.policy,this.me);}
   async capture(testing,automatic=false){
     if(testing?(!fresh(this.policy)||this.context.offline):(!this.allowed()||!this.micIntent))return;
     this.stopInput();
@@ -358,8 +410,8 @@ class VoiceRoom {
       const track=stream.getAudioTracks()[0];
       if(!track)throw new Error('missing input');
       track.onended=()=>{this.stopInput();this.micIntent=false;this.savePreferences();this.error='lostMic';this.paint();};
-      this.localGraph=this.makeGraph(stream,false);
-      this.sendTrack=testing?null:this.prepareSendTrack(track);
+      this.localGraph=this.makeGraph(stream);
+      this.sendTrack=testing?null:track;
       this.wasInterrupted=false;
       if(testing){this.testEnd=setTimeout(()=>{this.stopInput();this.paint();},8000);}
       else {for(const p of this.peers.values())this.setSender(p,this.sendTrack);}
@@ -373,19 +425,13 @@ class VoiceRoom {
       this.readPermission();
     }finally{if(request===this.micSeq)this.busyMic=false;this.paint();}
   }
-  prepareSendTrack(track){
-    // Some USB and software inputs ignore the preferred mono constraint. Match
-    // the pre-negotiated voice transceiver even when a stereo device is chosen.
-    if(track.getSettings?.().channelCount>1&&this.localGraph?.source){
-      try{
-        const mono=this.audioContext.createMediaStreamDestination();
-        mono.channelCount=1;mono.channelCountMode='explicit';
-        this.localGraph.source.connect(mono);
-        this.monoInput=mono;
-        return mono.stream.getAudioTracks()[0];
-      }catch{/* Send the original capture if the browser cannot mix the input. */}
+  monoFallback(){
+    if(this.audioContext?.state!=='running'||!this.localGraph?.source)return null;
+    if(!this.monoInput){
+      const mono=this.audioContext.createMediaStreamDestination();
+      mono.channelCount=1;mono.channelCountMode='explicit';this.localGraph.source.connect(mono);this.monoInput=mono;
     }
-    return track;
+    return this.monoInput.stream.getAudioTracks()[0];
   }
   stopInput(){
     this.micSeq++;this.busyMic=false;this.autoChecking='';clearTimeout(this.testEnd);
@@ -397,25 +443,30 @@ class VoiceRoom {
     this.sendTrack=null;this.input=null;this.testing=false;this.releaseGraph(this.localGraph);this.localGraph=null;
     for(const peer of this.peers.values())this.setSender(peer,null);
   }
-  setSender(peer,track){
+  async setSender(peer,track){
     const sender=peer.tx?.sender;
     if(!sender)return;
     if(track&&(!this.allowed()||!this.micIntent))track=null;
-    sender.replaceTrack(track).catch(error=>{
-      if(this.peers.get(peer.id)===peer&&track===this.sendTrack&&track){
-        this.micError=error.name;this.error='sendError';this.paint();
+    const valid=()=>this.peers.get(peer.id)===peer&&track&&track===this.sendTrack&&this.allowed()&&this.micIntent;
+    try{
+      await sender.replaceTrack(track);
+      peer.mixedInput=false;
+    }catch(error){
+      if(!valid())return;
+      // Prefer the device track even for stereo inputs. A suspended AudioContext
+      // would otherwise feed silence to remote peers despite successful RTP.
+      if(error.name==='InvalidModificationError'&&track.getSettings?.().channelCount>1){
+        try{const mono=this.monoFallback();if(mono&&valid()){await sender.replaceTrack(mono);peer.mixedInput=true;return;}}catch{/* report the original negotiation error */}
       }
-    });
+      this.micError=error.name;this.error='sendError';this.paint();
+    }
   }
-  makeGraph(stream,output){
+  makeGraph(stream){
     if(!this.audioContext)return null;
     try{
       const source=this.audioContext.createMediaStreamSource(stream);
-      const analyser=this.audioContext.createAnalyser();analyser.fftSize=512;
-      source.connect(analyser);
-      let gain=null;
-      if(output){gain=this.audioContext.createGain();gain.gain.value=0;analyser.connect(gain);gain.connect(this.audioContext.destination);}
-      return {source,analyser,gain,samples:new Uint8Array(analyser.fftSize)};
+      const analyser=this.audioContext.createAnalyser();analyser.fftSize=512;source.connect(analyser);
+      return {source,analyser,gain:null,samples:new Uint8Array(analyser.fftSize)};
     }catch{return null;}
   }
   releaseGraph(g){if(g){closeNode(g.source);closeNode(g.analyser);closeNode(g.gain);}}
@@ -426,13 +477,14 @@ class VoiceRoom {
     return Math.min(1,Math.sqrt(power/g.samples.length)*4);
   }
   enter(){
+    if(this.quotaBlocked)return;
     if(typeof RTCPeerConnection==='undefined'||!window.isSecureContext){this.error=window.isSecureContext?'unsupported':'insecure';this.paint();return;}
     this.exit(false);
     this.joined=true;this.clientId=crypto.randomUUID();this.needJoin=true;this.error='';
     this.schedule(0);this.paint();
   }
   exit(forget=true){
-    if(this.joined&&this.clientId&&fresh(this.policy)){
+    if(!this.quotaBlocked&&this.joined&&this.clientId&&fresh(this.policy)){
       this.post({leave:true,after:this.cursor,signals:[]}).catch(()=>{});
     }
     this.generation++;this.inFlight=null;this.joined=false;this.needJoin=true;this.cursor=0;this.lastSync=0;
@@ -443,10 +495,15 @@ class VoiceRoom {
     clearTimeout(this.pollTimer);this.pollTimer=null;
     this.stopInput();
     for(const id of [...this.peers.keys()])this.drop(id);
-    this.outbox=[];
+    this.outbox=[];this.lastSpeechAt=0;this.publishSpeaking(false);this.diagRows?.replaceChildren();
+  }
+  pauseQuota(resetAt){
+    this.quotaBlocked=Number(resetAt)>Date.now()?Number(resetAt):Infinity;
+    this.generation++;this.inFlight=null;this.lastSync=0;this.needJoin=true;this.cursor=0;this.pendingEpoch='';
+    this.clearMedia();this.error='quotaStop';this.paint();
   }
   loseLease(){
-    if(!this.joined||this.networkLost)return;
+    if(this.quotaBlocked||!this.joined||this.networkLost)return;
     this.wasInterrupted=Boolean(this.input||this.busyMic)||this.wasInterrupted;
     this.pendingEpoch='';this.autoAttempt='';
     this.networkLost=true;this.lastSync=0;this.generation++;this.inFlight=null;
@@ -456,7 +513,7 @@ class VoiceRoom {
     this.schedule(1200);this.paint();
   }
   schedule(delay){
-    if(!this.joined||!fresh(this.policy)||this.inFlight||this.context.offline||this.expiredEpoch===this.epoch||this.handoffEpoch===this.epoch)return;
+    if(this.quotaBlocked||!this.joined||!fresh(this.policy)||this.inFlight||this.context.offline||this.expiredEpoch===this.epoch||this.handoffEpoch===this.epoch)return;
     clearTimeout(this.pollTimer);
     this.pollTimer=setTimeout(()=>{this.pollTimer=null;this.sync();},delay);
   }
@@ -465,7 +522,7 @@ class VoiceRoom {
     return this.context.voiceRequest('/api/rooms/'+this.code+'/voice',{method:'POST',body});
   }
   async sync(){
-    if(!this.joined||!fresh(this.policy)||this.inFlight||this.context.offline||this.expiredEpoch===this.epoch||this.handoffEpoch===this.epoch)return;
+    if(this.quotaBlocked||!this.joined||!fresh(this.policy)||this.inFlight||this.context.offline||this.expiredEpoch===this.epoch||this.handoffEpoch===this.epoch)return;
     const generation=this.generation;
     this.inFlight={generation};
     const batch=this.outbox.slice(0,30);
@@ -476,9 +533,12 @@ class VoiceRoom {
       if (this.needJoin) this.negotiateUntil=Date.now()+6500;
       this.lastSync=Date.now();this.needJoin=false;this.networkLost=false;this.retryDelay=0;this.policy=response.voice;
       if(!fresh(this.policy)){this.clearMedia();return;}
+      const revokeRelay=response.relayAllowed===false&&hasRelay(this.iceServers);
+      if(response.iceServers)this.iceServers=response.iceServers;
+      if(response.relayAllowed===false)this.iceServers=directIceServers(this.iceServers);
+      if(revokeRelay){this.loseLease();return;}
       if(!this.policy.canSend&&this.input&&!this.testing)this.stopInput();
       this.maybeCapture();
-      if(response.iceServers)this.iceServers=response.iceServers;
       const keys=new Set(batch.map(m=>m.key));this.outbox=this.outbox.filter(m=>!keys.has(m.key));
       const peers=response.peers.filter(p=>p.id!==this.me&&(!this.policy.speakerId||this.policy.speakerId===this.me||this.policy.speakerId===p.id));
       const known=new Map(peers.map(p=>[p.id,p.clientId]));
@@ -490,14 +550,17 @@ class VoiceRoom {
         if(peer?.clientId===message.fromClient)await this.receive(peer,message);
         this.cursor=Math.max(this.cursor,message.id);
       }
+      if(generation===this.generation&&Number.isSafeInteger(response.cursor))this.cursor=Math.max(this.cursor,response.cursor);
       // Audio itself is peer-to-peer. Only bounded setup bursts need quick signaling;
       // a settled table renews its lease, independent of AI speech and microphone activity.
       const negotiating=Date.now()<this.negotiateUntil &&
-        (!this.peers.size || [...this.peers.values()].some(p=>p.pc.connectionState!=='connected'));
+        (!this.peers.size || [...this.peers.values()].some(p=>this.linkStatus(p)!=='connected'));
       pause=this.outbox.length ? 50 : negotiating ? 900 : settledSignalMs;
     }catch(e){
       if(generation!==this.generation)return;
-      if(e.message==='ACCESS'){
+      if(['QUOTA_STOPPED','QUOTA_OPTIONAL'].includes(e.message)){
+        this.pauseQuota(e.resetAt);
+      }else if(e.message==='ACCESS'){
         if(batch.length){this.outbox=[];pause=100;}
         else {this.exit();this.error='moved';}
       }else if(e.message==='STALE_PHASE'){
@@ -517,47 +580,77 @@ class VoiceRoom {
   addPeer(member){
     this.negotiateUntil=Date.now()+10000;
     const pc=new RTCPeerConnection({iceServers:this.iceServers,bundlePolicy:'max-bundle'});
-    const peer={...member,pc,queue:[],restartCount:0,offerer:this.me<member.id};
+    const peer={...member,pc,queue:[],restartCount:0,offerer:this.me<member.id,checkAfter:Date.now()+15000};
     this.peers.set(member.id,peer);
-    pc.onicecandidate=e=>{if(e.candidate)this.enqueue(peer,'ice',e.candidate.toJSON());};
-    pc.ontrack=e=>this.attach(peer,e.track);
-    pc.onconnectionstatechange=()=>{
-      if(this.peers.get(peer.id)!==peer)return;
-      if(pc.connectionState==='connected')peer.restartCount=0;
-      if(pc.connectionState==='failed'&&peer.offerer&&peer.restartCount<2){peer.restartCount++;this.offer(peer,true);}
-      this.paint();
+    pc.onicecandidate=e=>{
+      this.enqueue(peer,'ice',candidateMessage(e.candidate,peer.tx?.mid,pc.localDescription?.sdp));
     };
+    pc.ontrack=e=>this.attach(peer,e.track);
+    pc.onconnectionstatechange=pc.oniceconnectionstatechange=()=>{this.checkConnection(peer);this.paint();};
     if(peer.offerer){
-      peer.tx=pc.addTransceiver('audio',{direction:transceiverDirection(this.policy,this.me)});
+      const media=this.allowed()&&this.sendTrack?this.sendTrack:'audio';
+      peer.tx=pc.addTransceiver(media,{direction:transceiverDirection(this.policy,this.me)});
       this.offer(peer,false);
     }
     return peer;
   }
+  linkStatus(p){
+    const states=[p.pc.iceConnectionState,p.pc.connectionState];
+    if(states.includes('failed')||p.exhausted)return 'failed';
+    if(states.includes('disconnected'))return 'disconnected';
+    if(states.includes('connected')||states.includes('completed'))return 'connected';
+    return 'connecting';
+  }
+  checkConnection(peer){
+    if(this.peers.get(peer.id)!==peer)return;
+    const now=Date.now(),pc=peer.pc;
+    const failed=pc.iceConnectionState==='failed'||pc.connectionState==='failed';
+    const disconnected=pc.iceConnectionState==='disconnected'||pc.connectionState==='disconnected';
+    if(!failed&&!disconnected&&[pc.iceConnectionState,pc.connectionState].some(s=>s==='connected'||s==='completed')){
+      peer.checkAfter=0;peer.restartCount=0;peer.exhausted=false;return;
+    }
+    if(!peer.checkAfter)peer.checkAfter=now+(failed?0:4000);
+    if(now<peer.checkAfter || peer.exhausted)return;
+    if(!peer.offerer){peer.checkAfter=now+15000;return;}
+    if(peer.restartCount>=2||pc.signalingState!=='stable'){
+      peer.exhausted=true;this.paint();return;
+    }
+    if(peer.offering)return;
+    peer.restartCount++;peer.checkAfter=now+14000;this.negotiateUntil=now+7000;
+    this.offer(peer,true);
+  }
   async offer(peer,restart){
+    if(peer.offering||peer.pc.signalingState!=='stable')return;
+    peer.offering=true;
     try{
-      if(this.allowed()&&this.input&&!this.testing)await peer.tx.sender.replaceTrack(this.sendTrack);
+      if(this.allowed()&&this.input&&!this.testing)await this.setSender(peer,this.sendTrack);
       const offer=await peer.pc.createOffer({iceRestart:restart});
+      if(this.peers.get(peer.id)!==peer)return;
       await peer.pc.setLocalDescription(offer);
       this.enqueue(peer,'offer',peer.pc.localDescription.sdp);
     }catch{if(this.peers.get(peer.id)===peer){this.error='failed';this.paint();}}
+    finally{peer.offering=false;}
   }
   async receive(peer,msg){
     const pc=peer.pc;
     try{
       if(msg.kind==='ice'){
-        if(pc.remoteDescription)await pc.addIceCandidate(msg.data);
+        if(matchesIceDescription(msg.data,pc.remoteDescription))await pc.addIceCandidate(msg.data);
         else if(peer.queue.length<80)peer.queue.push(msg.data);
         return;
       }
       if(msg.kind==='offer'&&peer.offerer||msg.kind==='answer'&&!peer.offerer)return;
       await pc.setRemoteDescription({type:msg.kind,sdp:msg.data});
       if(this.peers.get(peer.id)!==peer)return;
-      for(const c of peer.queue.splice(0))await pc.addIceCandidate(c).catch(()=>{});
+      for(const c of peer.queue.splice(0)){
+        if(matchesIceDescription(c,pc.remoteDescription))await pc.addIceCandidate(c).catch(()=>{});
+        else if(peer.queue.length<80)peer.queue.push(c);
+      }
       if(msg.kind==='offer'){
         peer.tx=pc.getTransceivers().find(t=>t.receiver.track.kind==='audio');
         if(!peer.tx)return;
         peer.tx.direction=transceiverDirection(this.policy,this.me);
-        if(this.allowed()&&this.input&&!this.testing)await peer.tx.sender.replaceTrack(this.sendTrack);
+        if(this.allowed()&&this.input&&!this.testing)await this.setSender(peer,this.sendTrack);
         await pc.setLocalDescription(await pc.createAnswer());
         this.enqueue(peer,'answer',pc.localDescription.sdp);
       }
@@ -569,13 +662,20 @@ class VoiceRoom {
     if(this.peers.get(peer.id)!==peer||track.kind!=='audio'||this.context.offline||!this.lastSync||Date.now()-this.lastSync>=leaseMs||!speakerAllowed(this.policy,peer.id)){
       track.enabled=false;return;
     }
+    if(peer.remote===track&&peer.audio)return;
     this.resetOutput(peer);
-    const stream=new MediaStream([track]);peer.remote=track;
-    peer.audio=el('audio');peer.audio.setAttribute('playsinline','');peer.audio.autoplay=true;peer.audio.muted=true;
-    peer.audio.dataset.voiceAudio=peer.id;peer.audio.srcObject=stream;this.audioBin.append(peer.audio);
-    peer.graph=this.makeGraph(stream,true);
-    this.applyVolume(peer.id);
-    peer.audio.play().catch(()=>{if(this.peers.get(peer.id)===peer){this.needsGesture=true;this.paint();}});
+    const stream=new MediaStream([track]);peer.remote=track;peer.nativeBlocked=false;
+    const audio=peer.audio=this.audioPool.pop()||el('audio');
+    audio.setAttribute('playsinline','');audio.setAttribute('webkit-playsinline','');audio.autoplay=true;audio.preload='auto';
+    audio.muted=true;audio.dataset.voiceAudio=peer.id;audio.srcObject=stream;this.audioBin.append(audio);
+    peer.graph=this.makeGraph(stream);
+    const valid=()=>this.peers.get(peer.id)===peer&&peer.audio===audio&&peer.remote===track;
+    audio.onpause=()=>{
+      if(valid()&&audio.paused&&peer.route==='native'&&!this.speakerMuted){peer.nativeBlocked=true;this.applyVolume(peer.id);this.paint();}
+    };
+    audio.onerror=()=>{if(valid()){peer.nativeBlocked=true;this.applyVolume(peer.id);this.paint();}};
+    track.onunmute=()=>{if(valid()&&audio.paused)this.playRemote(peer,true);};
+    this.playRemote(peer);
   }
   pref(id){
     if(!this.volumes.has(id))this.volumes.set(id,{volume:1,muted:false});
@@ -583,22 +683,29 @@ class VoiceRoom {
   }
   applyVolume(id){
     const p=this.peers.get(id);if(!p?.audio)return;
-    const pref=this.pref(id), permitted=speakerAllowed(this.policy,id)&&!this.context.offline&&this.lastSync>0&&Date.now()-this.lastSync<leaseMs;
+    const pref=this.pref(id), permitted=speakerAllowed(this.policy,id)&&!this.context.offline&&!this.quotaBlocked&&this.lastSync>0&&Date.now()-this.lastSync<leaseMs;
     const volume=permitted&&!pref.muted&&!this.speakerMuted?pref.volume:0;
-    p.audio.dataset.outputVolume=String(volume);
-    if(p.graph?.gain){p.audio.muted=true;p.graph.gain.gain.value=volume;}
-    else {p.audio.volume=volume;p.audio.muted=volume===0;}
+    routeRemoteAudio(p,volume,this.audioContext);
   }
   resetOutput(p){
     this.releaseGraph(p.graph);p.graph=null;
-    if(p.audio){p.audio.pause();p.audio.srcObject=null;p.audio.remove();p.audio=null;}
-    if(p.remote)p.remote.enabled=false;
+    if(p.remote){p.remote.onunmute=null;p.remote.enabled=false;}
+    if(p.audio){
+      const a=p.audio;p.audio=null;a.onpause=a.onerror=null;a.muted=true;a.pause();a.srcObject=null;
+      delete a.dataset.voiceAudio;delete a.dataset.outputRoute;delete a.dataset.outputVolume;
+      a.remove();if(this.audioPool.length<9)this.audioPool.push(a);
+    }
+    p.remote=null;p.route=null;
   }
   drop(id){
     const p=this.peers.get(id);if(!p)return;
     this.peers.delete(id);this.resetOutput(p);
-    p.pc.ontrack=p.pc.onicecandidate=p.pc.onconnectionstatechange=null;p.pc.close();
+    p.pc.ontrack=p.pc.onicecandidate=p.pc.onconnectionstatechange=p.pc.oniceconnectionstatechange=null;p.pc.close();
     this.outbox=this.outbox.filter(s=>s.to!==id);
+  }
+  publishSpeaking(active){
+    if(this.humanSpeaking===active)return;
+    this.humanSpeaking=active;window.dispatchEvent(new CustomEvent('avalon:humanSpeaking',{detail:{active}}));
   }
   watchClock(){
     const endsAt=this.policy?.endsAt;
@@ -621,8 +728,12 @@ class VoiceRoom {
     this.meter.value=ownLevel;
     if(this.input&&!this.testing&&this.allowed())levels.set(this.me,ownLevel);
     for(const [id,p] of this.peers){
-      if(p.graph&&speakerAllowed(this.policy,id))levels.set(id,this.level(p.graph));
+      if(p.checkAfter&&Date.now()>=p.checkAfter)this.checkConnection(p);
+      if(p.graph&&this.audioContext?.state==='running'&&speakerAllowed(this.policy,id))levels.set(id,this.level(p.graph));
     }
+    if([...levels.values()].some(n=>n>.075))this.lastSpeechAt=Date.now();
+    this.publishSpeaking(this.joined&&!this.quotaBlocked&&!!this.lastSpeechAt&&Date.now()-this.lastSpeechAt<800);
+    if(this.detail.open&&this.diag.open&&Date.now()>=(this.nextStatsAt||0))this.diagnose();
     const table=this.panel.closest('.rt-shell');
     if(table){
       const numbers=new Map(this.view.players.map(p=>[String(p.seat),p.id]));
@@ -648,8 +759,9 @@ class VoiceRoom {
     if(!this.view||!this.context)return;
     const t=k=>this.t(k), active=fresh(this.policy), supported=typeof RTCPeerConnection!=='undefined'&&window.isSecureContext;
     const peers=[...this.peers.values()];
-    const online=peers.filter(p=>p.pc.connectionState==='connected').length;
-    const failed=peers.some(p=>p.pc.connectionState==='failed');
+    const online=peers.filter(p=>this.linkStatus(p)==='connected').length;
+    const failed=peers.some(p=>this.linkStatus(p)==='failed');
+    this.needsGesture=peers.some(p=>p.route==='blocked');
     const enabled=this.view.settings.voiceEnabled!==false;
     const listening=this.joined&&active;
     this.panel.dataset.joined=String(this.joined);this.panel.dataset.canSend=String(!!this.allowed());
@@ -658,8 +770,8 @@ class VoiceRoom {
     this.panel.dataset.micIntent=String(this.micIntent);this.panel.dataset.autoResume=String(this.autoResume);
     this.openBtn.setAttribute('aria-expanded',String(this.detail.open));
     label(this.openBtn,t('settings'));label(this.closeBtn,t('close'));label(this.joinBtn,t('join'));label(this.joinMicBtn,t('joinMic'));
-    this.joinBtn.hidden=this.joined||!active;this.joinBtn.disabled=!supported||this.context.offline;
-    this.joinMicBtn.hidden=this.joined||!active||!this.policy?.canSend;this.joinMicBtn.disabled=!supported||this.context.offline;
+    this.joinBtn.hidden=this.joined||!active;this.joinBtn.disabled=!supported||this.context.offline||!!this.quotaBlocked;
+    this.joinMicBtn.hidden=this.joined||!active||!this.policy?.canSend;this.joinMicBtn.disabled=!supported||this.context.offline||!!this.quotaBlocked;
     const live=!!(this.input&&!this.testing),can=this.allowed();
     const opening=!this.testing&&Boolean(this.busyMic||this.autoChecking||this.pendingEpoch===this.epoch);
     const armed=!can&&this.micIntent;
@@ -673,7 +785,7 @@ class VoiceRoom {
     this.auto.checked=this.autoResume;this.autoLabel.textContent=t('autoResume');this.autoHelp.textContent=t('resumeHelp');
     this.skipBtn.hidden=!this.view.discussion?.canSkip;label(this.skipBtn,t('skipAbsent'));
     label(this.exitBtn,t('leave'));this.exitBtn.hidden=!this.joined;
-    label(this.playBtn,t('resumed'));this.playBtn.hidden=!this.needsGesture&&!(this.joined&&this.audioContext&&this.audioContext.state!=='running');
+    label(this.playBtn,t('resumed'));this.playBtn.hidden=!this.needsGesture;
     label(this.retryBtn,t('retry'));this.retryBtn.hidden=!failed&&this.error!=='failed';
     this.status.textContent=!active?t(enabled?'blocked':'disabled'):!this.joined?t('consent'):
       this.networkLost?t('network'):!this.lastSync?t('linking'):(!online&&!peers.length?t('waiting'):t(live?'live':this.policy.canSend?'listening':'listenOnly')+' · '+online+'/'+peers.length+' '+t('ready'));
@@ -686,9 +798,13 @@ class VoiceRoom {
     this.linkState.title=t(connected?'ready':this.lastSync?'waiting':'linking');this.linkState.setAttribute('aria-label',this.linkState.title);
     let issue=this.error||(this.networkLost?'network':this.needsMicTap&&can?'tapForMic':this.wasInterrupted&&!this.autoResume?'interruptedMic':'');
     if(!supported)issue=window.isSecureContext?'unsupported':'insecure';
-    else if(failed&&!issue)issue='failed';
+    else if(failed&&!issue)issue=hasRelay(this.iceServers)?'failed':'noRelay';
     else if(this.needsGesture&&!issue)issue='playBlocked';
     this.notice.hidden=!issue;this.notice.textContent=issue?t(issue):'';
+    this.diagSummary.textContent=t('diagnostics');this.diagHelp.textContent=t('diagHelp');this.outputHelp.textContent=t('outputHelp');
+    label(this.diagBtn,t('refreshDiagnostics'));label(this.reconnectBtn,t('retry'));
+    this.reconnectBtn.disabled=!this.joined||!active||this.context.offline||!!this.quotaBlocked;
+    this.retryBtn.disabled=this.context.offline||!!this.quotaBlocked;
     this.detailNotice.hidden=!issue;this.detailNotice.textContent=this.notice.textContent;
     this.consent.textContent=t('consent');this.consent.hidden=this.joined;this.mixHeading.textContent=t('localMixer');
     label(this.speakerTestBtn,t(this.toneNodes.length?'testPlaying':'speakerTest'));
@@ -710,6 +826,33 @@ class VoiceRoom {
     this.tally.textContent=t('peers')+' · '+online;this.tally.dataset.count=String(online);
     this.tally.hidden=!listening;this.renderMixer();
   }
+  async diagnose(){
+    if(this.collectingStats||!this.detail.open||!this.diag.open)return;
+    this.collectingStats=true;this.nextStatsAt=Date.now()+3200;
+    const generation=this.generation,rows=[];
+    try{
+      await Promise.all([...this.peers.values()].map(async peer=>{
+        let stats={};try{stats=audioStats(await peer.pc.getStats());}catch{/* Show available native playback state. */}
+        if(this.peers.get(peer.id)!==peer)return;
+        const info=this.view.players.find(p=>p.id===peer.id);
+        const row=el('div','av-voice-peer-diag');row.dataset.voicePeer=peer.id;
+        row.dataset.sent=String(stats.sent??'');row.dataset.received=String(stats.received??'');row.dataset.samples=String(stats.samples??'');
+        row.dataset.route=peer.route||'none';row.dataset.ice=peer.pc.iceConnectionState||'unknown';
+        const name=el('strong','',info?.name||'–'),data=el('dl');row.append(name,data);
+        const field=(key,value)=>{data.append(el('dt','',this.t(key)),el('dd','',value));};
+        field('transport','ICE '+(peer.pc.iceConnectionState||'—')+' · '+(peer.tx?.currentDirection||peer.tx?.direction||'—'));
+        field('path',[stats.localType,stats.remoteType].filter(Boolean).join(' ↔ ')+(stats.protocol?' · '+stats.protocol.toUpperCase():'') || '—');
+        field('packets',(stats.sent??'—')+' / '+(stats.received??'—'));field('samples',String(stats.samples??'—'));
+        field('codec',(stats.codecOut||'—')+' / '+(stats.codecIn||'—'));
+        const route={native:'routeNative',webaudio:'routeGraph',muted:'routeMuted',blocked:'routeBlocked'}[peer.route]||'routeNone';
+        const playback=peer.route==='native'?this.t(peer.audio?.paused?'paused':'playing'):peer.route==='webaudio'?this.audioContext?.state:'';
+        field('renderer',this.t(route)+(playback?' · '+playback:''));rows.push([info?.seat||0,row]);
+      }));
+      if(current===this&&this.detail.open&&this.diag.open&&generation===this.generation){
+        this.diagRows.replaceChildren(...(rows.length?rows.sort((a,b)=>a[0]-b[0]).map(v=>v[1]):[el('p','av-voice-small',this.t('diagNoPeers'))]));
+      }
+    }finally{this.collectingStats=false;}
+  }
   renderMixer(force=false){
     const participants=[...this.peers].map(([id])=>[id,this.view.players.find(p=>p.id===id)?.name||id]);
     const listKey=this.context.lang+JSON.stringify(participants);
@@ -730,7 +873,8 @@ class VoiceRoom {
   destroy(){
     this.savePreferences();this.exit(false);this.stopTestTone();clearTimeout(this.clockTimer);clearInterval(this.tick);
     navigator.mediaDevices?.removeEventListener?.('devicechange',this.offDevices);
-    this.audioContext?.close().catch(()=>{});
+    if(this.audioContext){this.audioContext.onstatechange=null;this.audioContext.close().catch(()=>{});}
+    this.audioPool=[];
     this.panel.remove();this.audioBin.remove();if(this.detail.open)this.detail.close();this.detail.remove();
     if(this.speakerMuted){this.speakerMuted=false;this.advertiseMute();}
   }

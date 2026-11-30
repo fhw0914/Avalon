@@ -46,10 +46,10 @@ function serverList(value, pattern) {
 }
 
 export async function voiceIceServers(env, room, player, now) {
-  const stun = serverList(env.STUN_URLS ?? 'stun:stun.cloudflare.com:3478', /^stuns?:[^\s@]+$/i);
+  const stun = serverList(env.STUN_COST_MODE==='unmetered' ? env.STUN_URLS??'stun:stun.cloudflare.com:3478' : 'stun:stun.cloudflare.com:3478', /^stuns?:[^\s@]+$/i);
   const iceServers = stun.length ? [{urls:stun}] : [];
   const turn = serverList(env.TURN_URLS, /^turns?:[^\s@]+$/i);
-  if (env.TURN_SHARED_SECRET && turn.length) {
+  if (env.TURN_COST_MODE==='unmetered' && env.TURN_SHARED_SECRET && turn.length) {
     const expiry = Math.floor(now / 1000) + 3600;
     const username = expiry + ':' + room + ':' + player;
     const encoder = new TextEncoder();
@@ -76,9 +76,9 @@ async function readRoom(db, code, now) {
   return row;
 }
 
-async function peersAndEnrollment(db, code, id, body, now) {
-  const query = db.prepare('SELECT player,client,epoch,seen FROM avalon_voice_members WHERE room=?');
-  const roster = (await query.bind(code).all()).results;
+async function peersAndEnrollment(db, env, code, id, body, now, players) {
+  const query=db.prepare('SELECT player,client,epoch,seen FROM avalon_voice_members WHERE room=? AND player IN (SELECT value FROM json_each(?))');
+  const roster=(await query.bind(code,JSON.stringify(players.map(p=>p.id))).all()).results;
   const own = roster.find(m => m.player === id);
   const current = own && own.epoch === body.epoch && own.client === body.clientId;
   if (!body.join && !current) fail('ACCESS');
@@ -91,10 +91,13 @@ async function peersAndEnrollment(db, code, id, body, now) {
       : await db.prepare('UPDATE avalon_voice_members SET seen=? WHERE room=? AND player=? AND client=? AND epoch=?')
         .bind(now,code,id,body.clientId,body.epoch).run();
     if (!inserted.meta.changes) fail('ACCESS');
-    await db.prepare('DELETE FROM avalon_voice_members WHERE rowid IN ' +
-      '(SELECT rowid FROM avalon_voice_members WHERE seen<=? LIMIT 16)').bind(now-10*60_000).run();
-    await db.prepare('DELETE FROM avalon_voice_signals WHERE id IN ' +
-      '(SELECT id FROM avalon_voice_signals WHERE expires<=? LIMIT 64)').bind(now).run();
+    const clean=async()=>{
+      await db.prepare('DELETE FROM avalon_voice_members WHERE rowid IN '+
+        '(SELECT rowid FROM avalon_voice_members WHERE seen<=? LIMIT 16)').bind(now-600_000).run();
+      await db.prepare('DELETE FROM avalon_voice_signals WHERE id IN '+
+        '(SELECT id FROM avalon_voice_signals WHERE expires<=? LIMIT 48)').bind(now).run();
+    };
+    if(env.maintainVoice)await env.maintainVoice(clean);else await clean();
   }
   return roster.filter(m => m.player !== id && m.epoch === body.epoch && m.seen > now-LEASE);
 }
@@ -110,25 +113,27 @@ async function deliver(db, code, id, body, items, now) {
     JOIN avalon_voice_members AS dst ON dst.room=? AND dst.epoch=? AND dst.seen>?
       AND dst.player=json_extract(s.value,'$.to') AND dst.client=json_extract(s.value,'$.toClient')
     WHERE EXISTS(SELECT 1 FROM avalon_voice_members WHERE room=? AND epoch=? AND player=? AND client=?)
-    AND (SELECT COUNT(*) FROM avalon_voice_signals WHERE room=? AND epoch=? AND source=? AND source_client=? AND expires>?) < 512
+    AND (SELECT COUNT(*) FROM (SELECT 1 FROM avalon_voice_signals WHERE room=? AND epoch=? AND source=? AND source_client=? AND expires>? LIMIT 512)) < 512
     ON CONFLICT(room,epoch,source,source_client,nonce) DO NOTHING`;
   await db.prepare(q).bind(code,body.epoch,id,body.clientId,now+SIGNAL_TTL,JSON.stringify(items),
     code,body.epoch,now-LEASE,code,body.epoch,id,body.clientId,code,body.epoch,id,body.clientId,now).run();
 }
 
 async function inbox(db, code, body, id, peers, now) {
-  const q = `SELECT s.id,s.source,s.source_client,s.kind,s.data,s.nonce FROM avalon_voice_signals s
-    JOIN avalon_voice_members m ON m.room=s.room AND m.player=s.source AND m.epoch=s.epoch
-      AND m.client=s.source_client AND m.seen>?
-    WHERE s.room=? AND s.epoch=? AND s.target=? AND s.target_client=? AND s.id>? AND s.expires>?
-    AND EXISTS(SELECT 1 FROM avalon_voice_members WHERE room=? AND player=? AND epoch=? AND client=?)
-    ORDER BY s.id LIMIT 48`;
-  const rows = (await db.prepare(q).bind(now-LEASE,code,body.epoch,id,body.clientId,body.after ?? 0,
-    now,code,id,body.epoch,body.clientId).all()).results;
-  const ready = new Map(peers.map(p => [p.id,p.clientId]));
-  return rows.filter(s => ready.get(s.source) === s.source_client).map(s => ({
-    id:s.id, from:s.source, fromClient:s.source_client, key:s.nonce, kind:s.kind, data:JSON.parse(s.data)
-  }));
+  // First bound the indexed page, then check enrollment, freshness, and source.
+  // Otherwise old epochs/instances can cause unbounded scans at small LIMITs.
+  const q=`SELECT s.id,s.source,s.source_client,s.kind,s.data,s.nonce,s.expires,
+      EXISTS(SELECT 1 FROM avalon_voice_members m WHERE m.room=? AND m.player=s.source
+        AND m.epoch=? AND m.client=s.source_client AND m.seen>?) AS fresh
+    FROM (SELECT id,source,source_client,kind,data,nonce,expires FROM avalon_voice_signals
+      WHERE room=? AND epoch=? AND target=? AND target_client=? AND id>? ORDER BY id LIMIT 48) AS s
+    WHERE EXISTS(SELECT 1 FROM avalon_voice_members WHERE room=? AND player=? AND epoch=? AND client=?)
+    ORDER BY s.id`;
+  const rows=(await db.prepare(q).bind(code,body.epoch,now-LEASE,code,body.epoch,id,body.clientId,body.after??0,
+    code,id,body.epoch,body.clientId).all()).results;
+  const ready=new Map(peers.map(p=>[p.id,p.clientId]));
+  return {cursor:rows.at(-1)?.id??(body.after??0),messages:rows.filter(s=>s.fresh&&s.expires>now&&ready.get(s.source)===s.source_client)
+    .map(s=>({id:s.id,from:s.source,fromClient:s.source_client,key:s.nonce,kind:s.kind,data:JSON.parse(s.data)}))};
 }
 
 // This module only admits signaling. No microphone audio passes through these handlers.
@@ -159,11 +164,11 @@ export async function handleVoice(db, env, code, key, body) {
       if (!directions.length || !directions.every(line=>[permitted,'a=inactive'].includes(line.toLowerCase()))) fail('ACCESS');
     }
   }
-  const roster = await peersAndEnrollment(db,code,id,body,now);
+  const roster = await peersAndEnrollment(db,env,code,id,body,now,room.players);
   const peers = roster.filter(m => eligibleVoicePeer(room,id,m.player,voice,now))
     .map(m => ({id:m.player,clientId:m.client}));
   await deliver(db,code,id,body,outgoing,now);
-  const messages = await inbox(db,code,body,id,peers,now);
+  const {cursor,messages} = await inbox(db,code,body,id,peers,now);
 
   // Concurrent kicks, changing room options and phase transitions revoke access even
   // while a poll is in flight. Re-read only the revision unless it actually changed.
@@ -176,7 +181,7 @@ export async function handleVoice(db, env, code, key, body) {
   if (fresh.voice.epoch !== voice.epoch) fail('STALE_PHASE');
   const allowed = peers.filter(p => eligibleVoicePeer(fresh.room,id,p.id,fresh.voice,checkTime));
   const visible = new Set(allowed.map(p => p.id));
-  const response = {voice:fresh.voice,peers:allowed,signals:messages.filter(s => visible.has(s.from))};
+  const response = {voice:fresh.voice,peers:allowed,cursor,relayAllowed:env.TURN_COST_MODE==='unmetered'&&!!env.TURN_URLS&&!!env.TURN_SHARED_SECRET,signals:messages.filter(s => visible.has(s.from))};
   if (body.config) response.iceServers = await voiceIceServers(env,code,id,now);
   return response;
 }

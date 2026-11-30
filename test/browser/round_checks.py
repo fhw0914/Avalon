@@ -138,6 +138,13 @@ async def check_records(page,mobile,state,directory):
             field=row.locator(f'[data-record-field="{key}"]')
             for pid in ids:await expect(field).to_contain_text(str(by_id[pid]['seat']))
         await expect(row.locator('[data-record-field="leader"]')).to_contain_text(by_id[h['leaderId']]['name'])
+        initial=set(h['initialTeam']);final=set(h['team'])
+        if initial!=final:
+            for key,ids in [('added',final-initial),('removed',initial-final)]:
+                field=row.locator(f'[data-record-field="{key}"]')
+                for pid in ids:await expect(field).to_contain_text(str(by_id[pid]['seat']))
+        else:
+            await expect(row.locator('[data-record-field="changes"]')).to_be_visible()
         if h['approved']:
             result=next(r for r in state['results'] if r['quest']==h['quest'])
             for key in ('successCount','failCount'):

@@ -1,0 +1,165 @@
+"""Four independent audio devices across desktop/mobile browser engines, two modes."""
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+import tempfile
+from playwright.async_api import async_playwright,expect,Error
+from cross_voice import participant
+from speaker_output import SpeakerMonitor,expect_playback,FREQUENCIES,pactl
+from table import control
+from voice_ai import (BROWSER_FLAGS,setup_client,voice_btn,write_tone,await_phase,
+                      start_game,reveal,release_test_room)
+
+
+async def device(pw,idx,monitor,folder):
+    env={**os.environ,'PULSE_SINK':monitor.sink}
+    if idx in (0,2):
+        wav=Path(folder)/f'input-{idx}.wav'
+        write_tone(wav,FREQUENCIES[idx])
+        return await pw.chromium.launch(channel='chromium',headless=False,env=env,
+            ignore_default_args=['--mute-audio'],args=[*BROWSER_FLAGS,'--use-fake-ui-for-media-stream',
+            '--disable-features=WebRtcHideLocalIpsWithMdns','--use-file-for-fake-audio-capture='+str(wav)])
+    if idx==1:return await pw.webkit.launch(env=env,headless=False)
+    return await pw.firefox.launch(env=env,headless=False,firefox_user_prefs={
+        'media.peerconnection.ice.loopback':True,'media.autoplay.default':0,
+        'media.autoplay.block-webaudio':False})
+
+
+async def press(client,button):
+    await client.page.bring_to_front()
+    target=voice_btn(client,button)
+    await expect(target).to_be_enabled()
+    await target.focus()
+    await target.press('Enter')
+
+
+async def arm(client):
+    await press(client,'joinMic')
+    await expect(voice_btn(client,'mic')).to_have_attribute('aria-pressed','true',timeout=20000)
+    await press(client,'settings')
+    await client.page.locator('[data-voice-auto-resume]').check()
+    await client.page.locator('[data-voice-dialog] [data-voice-action="close"]').click()
+
+
+async def authorized(clients):
+    for client in clients:
+        await expect(client.page.locator('.voice-panel')).to_have_attribute('data-can-send','true')
+        panel=client.page.locator('.voice-panel')
+        auto=await panel.evaluate("p=>p.dataset.autoResume==='true'&&p.dataset.micIntent==='true'")
+        if not auto and await voice_btn(client,'mic').get_attribute('aria-pressed')!='true':
+            await press(client,'mic')
+        await expect(voice_btn(client,'mic')).to_have_attribute('aria-pressed','true',timeout=20000)
+
+
+async def submit(group,state,stage,ids):
+    leader=next(p for p in group if p.pid==state['leaderId'])
+    return await leader.act(stage,state,quest=state['quest'],team=ids)
+
+
+async def run(url,mode,directory):
+    async with async_playwright() as pw:
+        with tempfile.TemporaryDirectory() as tmp:
+            monitors=[];browsers=[];seats=[]
+            try:
+                count=2 if mode=='live' else 4
+                for i in range(count):
+                    m=SpeakerMonitor(i);await m.start();monitors.append(m)
+                    browsers.append(await device(pw,i,m,tmp))
+                for i,browser in enumerate(browsers):
+                    seats.append(await participant(browser,url,i,seats[0].code if seats else None,phone=i in (1,2),
+                                            probe_mode='native-only' if i in (0,2) else 'cross-engine'))
+                if mode=='live':
+                    try:
+                        await asyncio.gather(*(arm(p) for p in seats))
+                        await expect_playback(monitors,{0,1},'live Pages Chromium and WebKit final device audio both ways',seconds=45)
+                    finally:
+                        await release_test_room(seats)
+                    return
+                host=seats[0];group=[*seats,await setup_client(browsers[0],url,4,host.code)]
+                await host.act('settings',settings={'voiceMode':mode,'voiceEnabled':True,
+                    'voiceTurnSeconds':0,'revealSeconds':2,'botCount':0})
+                await asyncio.gather(*(arm(p) for p in seats))
+                all_senders=set(range(4))
+                async def heard(senders,label,muted=(),seconds=40):
+                    try:
+                        await expect_playback(monitors,senders,label,muted,seconds)
+                    except AssertionError:
+                        readings=await asyncio.gather(*(p.page.evaluate("""() => ({
+                          audio:[...document.querySelectorAll('audio[data-voice-audio]')].map(a=>({
+                            route:a.dataset.outputRoute, muted:a.muted, paused:a.paused, gain:a.dataset.outputVolume})),
+                          transport:document.querySelector('.voice-panel')?.dataset.connection})""") for p in seats))
+                        sinks=json.loads(await pactl('-f','json','list','sink-inputs'))
+                        outputs=[{'sink':s.get('sink'),'mute':s.get('mute'),'corked':s.get('corked'),
+                                  'application':s.get('properties',{}).get('application.name')} for s in sinks]
+                        print('PulseAudio output streams:',json.dumps(outputs),flush=True)
+                        print('Output-path diagnostics (no addresses or credentials):',json.dumps(readings),flush=True)
+                        raise
+                await heard(all_senders,'lobby: 12 directional speaker paths across two phone and two desktop viewports')
+                await press(seats[1],'speaker')
+                await heard(all_senders,'phone speaker muted, independent desktops still audible',muted=[1])
+                await press(seats[1],'speaker')
+                await heard(all_senders,'phone speaker restored')
+                # Recreate a real mobile app session and its native media elements.
+                await seats[2].page.reload()
+                await expect(seats[2].page.locator('.rt-shell')).to_be_visible()
+                if not await seats[2].page.locator('.voice-panel[data-joined=true]').count():
+                    join=voice_btn(seats[2],'joinMic')
+                    if await join.is_visible():await press(seats[2],'joinMic')
+                await authorized([seats[2]])
+                await heard(all_senders,'mobile tab reload and recovered playout')
+                await seats[0].ctx.set_offline(True)
+                await expect(seats[0].page.locator('#net-state .reconnect')).to_be_visible(timeout=45000)
+                await seats[0].ctx.set_offline(False)
+                await expect(seats[0].page.locator('#net-state .reconnect')).not_to_be_visible(timeout=45000)
+                await authorized([seats[0]])
+                await heard(all_senders,'desktop offline and online recovery',seconds=60)
+                await press(seats[1],'settings')
+                diagnostics=seats[1].page.locator('[data-voice-diagnostics]')
+                if not await diagnostics.get_attribute('open') and not await voice_btn(seats[1],'diagnose').is_visible():
+                    await diagnostics.locator('summary').click()
+                await press(seats[1],'diagnose')
+                await expect(seats[1].page.locator('[data-voice-diagnostics] [data-voice-peer]').first).to_be_visible()
+                if directory and mode=='free':
+                    directory.mkdir(parents=True,exist_ok=True)
+                    await seats[1].page.locator('[data-voice-dialog]').screenshot(path=directory/'v5-voice-diagnostics.png')
+                await seats[1].page.locator('[data-voice-dialog] [data-voice-action="close"]').click()
+                await start_game(group)
+                await heard(set(),'identity confirmation is silent')
+                await reveal(group)
+                for attempt in range(5):
+                    state=await await_phase(host,'initialTeam')
+                    team=[p['id'] for p in state['players'][:state['questSizes'][state['quest']-1]]]
+                    leader_index=next(p.index for p in group if p.pid==state['leaderId'])
+                    if not attempt:
+                        wanted=all_senders if mode=='free' else ({leader_index}&all_senders)
+                        await heard(wanted,mode+' initial proposal')
+                    state=await submit(group,state,'initialTeam',team)
+                    if mode=='sequential':
+                        for idx,pid in enumerate(state['discussion']['order'][:-1]):
+                            current=next(p for p in group if p.pid==pid)
+                            if not attempt:
+                                await heard({current.index}&all_senders,'strict speaker '+str(current.index+1))
+                            state=await current.act('endVoiceTurn',state,epoch=state['voice']['epoch'])
+                    elif not attempt:
+                        await heard(all_senders,'free discussion: simultaneous senders are audible at each speaker')
+                    state=await submit(group,state,'finalTeam',team)
+                    if not attempt:await heard(set(),'secret ballot is silent')
+                    await asyncio.gather(*(p.act('vote',state,approve=False) for p in group))
+                await await_phase(host,'ended')
+                await heard(all_senders,'public debrief')
+                assert len(seats)==4 and len(group)==5
+                await release_test_room(group)
+                print('PASS actual final OS output in '+mode+' mode. Linux, two emulated phone viewports and two desktops; separate physical-device checks remain.',flush=True)
+            finally:
+                await asyncio.gather(*(b.close() for b in browsers),return_exceptions=True)
+                await asyncio.gather(*(m.close() for m in monitors),return_exceptions=True)
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('url');parser.add_argument('mode',choices=['free','sequential','live'])
+    parser.add_argument('--screenshots',type=Path)
+    args=parser.parse_args()
+    asyncio.run(run(args.url,args.mode,args.screenshots))

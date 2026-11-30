@@ -1,6 +1,6 @@
 // A per-seat socket carries only state and signaling for the authenticated room.
 // Mutation acknowledgments keep their retry-safe HTTP request IDs.
-export function openRoomChannel(origin,seat,onState,onChange) {
+export function openRoomChannel(origin,seat,onState,onChange,onServiceError=()=>{}) {
   let socket=null,ready=false,stopped=false,number=0,backoff=3000,retryTimer,openTimer;
   const requests=new Map();
   const endpoint=new URL((origin||'')+'/api/rooms/'+seat.code+'/events',location.origin);
@@ -36,7 +36,7 @@ export function openRoomChannel(origin,seat,onState,onChange) {
       if(Number.isSafeInteger(msg.changed)){if(ready)onChange(msg.changed);return;}
       const q=requests.get(msg.id);if(!q)return;
       clearTimeout(q.timer);requests.delete(msg.id);
-      if(msg.error)q.reject(new Error(msg.error));else q.resolve(msg.result);
+      if(msg.error){q.reject(new Error(msg.error));onServiceError(msg);}else q.resolve(msg.result);
     };
     ws.onclose=()=>{
       if(socket!==ws)return;

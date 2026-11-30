@@ -26,6 +26,9 @@ export const RECONNECT_GRACE = 60_000;
 const HOST_SKIP_DELAY = 5 * 60_000;
 
 export function discussionView(room,id,now = Date.now()) {
+  if (room.settings.voiceMode === 'free') {
+    return {order:[],speakerId:null,nextSpeakerId:null,completed:[],endsAt:null,canSkip:false};
+  }
   const order = room.speakingOrder ?? [];
   let index = null, speakerId = null, nextSpeakerId = null, endsAt = null, completed = [];
   if (room.phase === 'discussion') {
@@ -63,7 +66,8 @@ function floor(room,id,now) {
     if (speakerId) endsAt = turn.endsAt;
   }
   if (room.players.some(p=>p.id===id)) {
-    if (['lobby','ended'].includes(room.phase)) channel = 'public';
+    if (['lobby','ended'].includes(room.phase) || (room.flowVersion === 2 && settings.voiceMode==='free' &&
+        ['initialTeam','discussion','finalTeam'].includes(room.phase))) channel = 'public';
     else if (['initialTeam','discussion','finalTeam','propose'].includes(room.phase) && speakerId)
       channel = 'public';
     else if (room.phase === 'assassinate' && evilRoles.has(room.roles[id])) channel = 'evil';

@@ -29,6 +29,9 @@ const RECONNECT_GRACE = 60_000;
 const HOST_SKIP_DELAY = 5 * 60_000;
 
 function discussionView(room,id,now = Date.now()) {
+  if (room.settings.voiceMode === 'free') {
+    return {order:[],speakerId:null,nextSpeakerId:null,completed:[],endsAt:null,canSkip:false};
+  }
   const order = room.speakingOrder ?? [];
   let index = null, speakerId = null, nextSpeakerId = null, endsAt = null, completed = [];
   if (room.phase === 'discussion') {
@@ -66,7 +69,8 @@ function floor(room,id,now) {
     if (speakerId) endsAt = turn.endsAt;
   }
   if (room.players.some(p=>p.id===id)) {
-    if (['lobby','ended'].includes(room.phase)) channel = 'public';
+    if (['lobby','ended'].includes(room.phase) || (room.flowVersion === 2 && settings.voiceMode==='free' &&
+        ['initialTeam','discussion','finalTeam'].includes(room.phase))) channel = 'public';
     else if (['initialTeam','discussion','finalTeam','propose'].includes(room.phase) && speakerId)
       channel = 'public';
     else if (room.phase === 'assassinate' && evilRoles.has(room.roles[id])) channel = 'evil';
@@ -285,7 +289,7 @@ const DEFAULT_SETTINGS = {
   botCount: 0, botDifficulty:'normal', botPersonality:'random', botSpeech:'text',
   botSpeed:'standard', takeover:false, takeoverSeconds:60, revealSeconds:8, extraDiscussion:false,
 };
-const STRICT_DISCUSSION = {voiceMode:'sequential', voiceDuringVote:false, extraDiscussion:false};
+const CLOSED_BALLOTS = {voiceDuringVote:false,extraDiscussion:false};
 const READY_CUTOFF = 35_000;
 const CHAT_LIMIT = 160;
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -335,7 +339,7 @@ function normalizeSettings(previous, update) {
   for (const seconds of [settings.speechSeconds, settings.voteSeconds]) {
     requireThat(Number.isInteger(seconds) && seconds >= 0 && seconds <= 3600, 'INVALID_CONFIG');
   }
-  return {...settings, ...STRICT_DISCUSSION, customRoles: [...settings.customRoles]};
+  return {...settings, ...CLOSED_BALLOTS, customRoles: [...settings.customRoles]};
 }
 function cleanText(value, maxLength) {
   requireThat(typeof value === 'string', 'BAD_INPUT');
@@ -478,6 +482,7 @@ function beginAttempt(room,now) {
   room.attemptId = crypto.randomUUID();
   room.initialTeam = [];
   room.team = [];
+  room.teamRevision = 0;
   room.speechIndex = 0;
   room.speechEndsAt = null;
   const seat = room.players.findIndex(p=>p.id===room.leaderId);
@@ -539,21 +544,27 @@ function updateTeam(room, id, action, now) {
   requireThat(Array.isArray(team) && team.length <= required &&
     team.every(member => room.players.some(p => p.id === member)) &&
     new Set(team).size === team.length, 'ILLEGAL_TEAM');
-  if (room.flowVersion === 2 && room.phase === 'finalTeam') requireThat(action.quest === room.quest,'ILLEGAL_QUEST');
+  if (room.flowVersion===2 && ['discussion','finalTeam'].includes(room.phase))
+    requireThat(action.quest===room.quest,'ILLEGAL_QUEST');
+  if (action.teamRevision !== undefined)
+    requireThat(action.teamRevision===(room.teamRevision??0),'STALE_PHASE');
   if (['initialTeam','finalTeam'].includes(action.type)) {
     requireThat(team.length === required,'ILLEGAL_TEAM');
-    requireThat(!room.playbackGate,'WRONG_PHASE');
+    if (room.settings.voiceMode==='free') room.playbackGate=null;
+    else requireThat(!room.playbackGate,'WRONG_PHASE');
   }
   if (action.type === 'propose') {
     requireThat(team.length === required, 'ILLEGAL_TEAM');
     requireThat(!voiceView(room,id,now).speakerId, 'WRONG_PHASE');
   }
+  if (action.type!=='draft' || room.quest!==action.quest || team.length!==room.team.length ||
+      team.some((member,i)=>room.team[i]!==member)) room.teamRevision=(room.teamRevision??0)+1;
   room.team = [...team];
   room.quest = action.quest;
   if (action.type === 'initialTeam') {
     room.initialTeam = [...team];
     enter(room,'discussion',now);
-    startSpeech(room,now);
+    if (room.settings.voiceMode!=='free') startSpeech(room,now);
   }
   if (action.type === 'propose' || action.type === 'finalTeam') {
     room.votes = {};
@@ -652,22 +663,20 @@ function removePlayer(room, player, key, now) {
   room.settings.botCount = room.players.filter(p => p.isBot).length;
   event(room, key, {playerId:player.id,name:player.name,seat:player.seat},now);
 }
-// Switch saved V2 open-mic tables without touching their deck, approvals, or quest history.
+// Older saves may include an optional extra discussion or a vote-microphone
+// option. Preserve their explicit discussion choice, roster and sealed ballots.
 function upgradeVoiceFlow(room,now) {
-  if (room.flowVersion !== 2) return false;
-  const openTurn = room.settings.voiceMode !== 'sequential' && room.phase === 'discussion';
-  const extraTurn = room.phase === 'freeDiscussion';
-  if (!openTurn && !extraTurn && Object.entries(STRICT_DISCUSSION).every(([k,v])=>room.settings[k]===v)) return false;
-  Object.assign(room.settings,STRICT_DISCUSSION);
-  if (openTurn || extraTurn) {
-    room.playbackGate = null;
-    room.botTiming = null;
-    if (extraTurn) enter(room,'finalTeam',now);
-    else {
-      room.speechIndex = 0;
-      startSpeech(room,now);
-      enter(room,'discussion',now);
-    }
+  if (room.flowVersion!==2) return false;
+  const extra=room.phase==='freeDiscussion';
+  const mode=room.settings.voiceMode??'sequential';
+  const outdated=extra || room.settings.voiceMode!==mode ||
+    Object.entries(CLOSED_BALLOTS).some(([key,value])=>room.settings[key]!==value);
+  if (!outdated) return false;
+  Object.assign(room.settings,CLOSED_BALLOTS,{voiceMode:mode});
+  if (extra) {
+    room.playbackGate=null;
+    room.botTiming=null;
+    enter(room,'finalTeam',now);
   }
   return true;
 }
@@ -688,7 +697,7 @@ function advanceClock(room,now=Date.now()) {
     }
     if (room.playbackGate) return changed;
   }
-  if (room.phase === 'discussion') {
+  if (room.phase === 'discussion' && room.settings.voiceMode!=='free') {
     const speaker = room.players.find(p=>p.id===room.speakingOrder[room.speechIndex]);
     const lastPresent = Math.max(room.speechStartedAt ?? room.phaseSince,
       speaker?.lastSeenAt ?? speaker?.leftAt ?? room.phaseSince);
@@ -742,7 +751,9 @@ function applyAction(room, id, action, now = Date.now(), controller = 'human') {
   const phases = room.flowVersion === 2 ? NEW_PHASES : PHASE;
   if (has(phases,action.type)) {
     const expected = phases[action.type];
-    requireThat(Array.isArray(expected)?expected.includes(room.phase):room.phase===expected,'WRONG_PHASE');
+    const openEdit=room.flowVersion===2 && room.phase==='discussion' &&
+      room.settings.voiceMode==='free' && ['draft','finalTeam'].includes(action.type);
+    requireThat(openEdit || (Array.isArray(expected)?expected.includes(room.phase):room.phase===expected),'WRONG_PHASE');
     if (!['settings', 'fillBots', 'ready', 'kick', 'botProfile'].includes(action.type)) {
       requireThat(action.phaseId === room.phaseId, 'STALE_PHASE');
     }
@@ -827,7 +838,10 @@ function applyAction(room, id, action, now = Date.now(), controller = 'human') {
       break;
     }
     case 'finishDiscussion':
-      requireThat(false,'WRONG_PHASE');
+      requireThat(room.flowVersion===2 && room.phase==='discussion' && room.settings.voiceMode==='free','WRONG_PHASE');
+      requireThat(id===room.leaderId,'NOT_LEADER');
+      room.playbackGate=null;
+      enter(room,'finalTeam',now);
       break;
     case 'kick': {
       const target = room.players.find(p => p.id === action.target);
@@ -930,6 +944,13 @@ function knowledge(room, id) {
     return MUTUALLY_VISIBLE_EVIL.has(role) && MUTUALLY_VISIBLE_EVIL.has(other);
   }).map(p => p.id);
 }
+function teamChanges(initial,team) {
+  if (!initial?.length) return null;
+  return {added:team.filter(id=>!initial.includes(id)),removed:initial.filter(id=>!team.includes(id))};
+}
+function publicProposal(record) {
+  return {...record,finalTeam:record.team,teamChanges:teamChanges(record.initialTeam,record.team)};
+}
 function viewRoom(room, id, now = Date.now()) {
   const viewer = activePlayer(room,id);
   const role = room.roles[id] ?? null;
@@ -951,19 +972,24 @@ function viewRoom(room, id, now = Date.now()) {
     ? room.players.filter(p => faction(room.roles[p.id]) === 'good').map(p => p.id) : [];
   const chat = room.phase === 'assassinate' && faction(role) === 'evil'
     ? [...room.chat,...(room.evilChat ?? [])].sort((a,b) => a.at-b.at) : room.chat;
+  const hasAttempt=!['lobby','reveal','lady','propose'].includes(room.phase);
+  const initial=hasAttempt?(room.initialTeam??[]):[];
+  const locked=['vote','voteReveal','mission','missionReveal','assassinate','ended'].includes(room.phase);
   return {
     flowVersion:room.flowVersion ?? 1, code:room.code, hostId:room.hostId, me:id, phase:room.phase, phaseId:room.phaseId,
-    phaseSince:room.phaseSince, gameId:room.gameId, settings:{...DEFAULT_SETTINGS,...room.settings,...(room.flowVersion===2 || room.phase==='lobby'?STRICT_DISCUSSION:{})},voice:voiceView(room,id,now),
+    phaseSince:room.phaseSince, gameId:room.gameId, settings:{...DEFAULT_SETTINGS,...room.settings,...(room.flowVersion===2 || room.phase==='lobby'?CLOSED_BALLOTS:{})},voice:voiceView(room,id,now),
     deck:getDeck(room.settings), questSizes:QUEST_SIZES[room.settings.capacity],
     players, leaderId:room.leaderId, quest:room.quest, eligibleQuests:validQuests(room),
-    initialTeam:room.initialTeam ?? [],attemptId:room.attemptId ?? null,
+    initialTeam:initial,finalTeam:locked?room.team:[],teamRevision:room.teamRevision??0,
+    teamChanges:teamChanges(initial,room.team),attemptId:room.attemptId ?? null,
     attempt:room.revealState?.attempt ?? (['vote','initialTeam','discussion','freeDiscussion','finalTeam'].includes(room.phase)?room.rejections+1:room.history.at(-1)?.attempt ?? 1),
     conversation:conversationView(room,id,now),
-    discussion:room.flowVersion===2?discussionView(room,id,now):null,reveal:room.revealState ?? null,
+    discussion:room.flowVersion===2?discussionView(room,id,now):null,
+    reveal:room.revealState?.kind==='vote'?publicProposal(room.revealState):room.revealState??null,
     playback:room.playbackGate && (room.playbackGate.channel==='public' || (room.phase==='assassinate' && faction(role)==='evil'))
       ? {messageId:room.playbackGate.messageId,speakerId:room.playbackGate.speakerId,endsAt:room.playbackGate.endsAt,
         channel:room.playbackGate.channel,needsAck:room.playbackGate.pending.includes(id)} : null,
-    team:room.team, rejections:room.rejections, history:room.history, results:room.results,
+    team:room.team, rejections:room.rejections, history:room.history.map(publicProposal), results:room.results,
     submissions:Object.keys(room.cards).length, ladyId:room.ladyId, ladyUsed:room.ladyUsed,
     private:{role,known,knownRoles,seatRequest:seatRequestFor(room,id,now),playbackEnabled:!!viewer.playbackEnabled,
       knownType:role==='merlin'?'visibleEvil':role==='percival'?(getDeck(room.settings).includes('morgana')?'merlinCandidates':'merlin'):
@@ -1951,6 +1977,41 @@ function advanceImmersiveBots(room,now) {
     timing.holdUntil=now+(room.playbackGate?0:Math.max(700,pace*.75));
     return true;
   }
+  const open=room.settings.voiceMode==='free';
+  const recentHuman=open && room.chat.findLast(m=>m.phaseId===phaseId && m.channel==='public' && m.playerId && !m.botSpeech);
+  const humanQuiet=!recentHuman || now-recentHuman.at>=2_500;
+  if (open && room.phase==='discussion') {
+    // Open tables have no per-seat microphone turns. Give people the floor, bound
+    // unsolicited comments and prefer an explicit question to a volunteer.
+    const duration={fast:7_000,standard:16_000,natural:25_000}[room.settings.botSpeed]??16_000;
+    const leader=seats.find(seat=>seat.id===room.leaderId);
+    if (leader && elapsed>=duration && (humanQuiet || elapsed>=duration*3)) {
+      act(leader.id,{type:'finishDiscussion'});
+      return true;
+    }
+    const lastLine=room.chat.findLast(m=>m.phaseId===phaseId && m.botSpeech && m.channel==='public');
+    const gap=Math.max(4_000,pace*3);
+    if (!humanQuiet || now-(lastLine?.at??room.phaseSince)<gap || timing.freeLines>=4) return false;
+    const volunteers=[];
+    for (const seat of seats) {
+      const view=structuredClone(viewRoom(room,seat.id,now));
+      const question=recentHuman?pendingBotQuestion(view):null;
+      if (question && say(view,profile(seat),'public','reply',question)) {
+        ++timing.freeLines;
+        return true;
+      }
+      if (!timing.spoken[seat.id] && seat.id!==leader?.id && seat.personality!=='quiet') volunteers.push([seat,view]);
+    }
+    if (timing.freeLines >= (recentHuman ? 2 : 1)) return false;
+    for (const [seat,view] of volunteers) {
+      timing.spoken[seat.id]=true;
+      if (say(view,profile(seat),'public','discussion')) {
+        ++timing.freeLines;
+        return true;
+      }
+    }
+    return false;
+  }
   for (const seat of seats) {
     if (elapsed<pace*(.5+jitter(seat.id,phaseId)*.65)) continue;
     const v=structuredClone(viewRoom(room,seat.id,now));
@@ -1967,7 +2028,7 @@ function advanceImmersiveBots(room,now) {
       }
       if (!timing.spoken[v.me]) {
         timing.spoken[v.me]=true;
-        if (say(v,opts,'public',v.phase==='initialTeam'?'initial':'final',pendingBotQuestion(v))) return true;
+        if ((!open || humanQuiet) && say(v,opts,'public',v.phase==='initialTeam'?'initial':'final',pendingBotQuestion(v))) return true;
       }
       act(v.me,{type:v.phase,quest:v.quest,team:v.team});
       return true;

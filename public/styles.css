@@ -45,3 +45,4 @@ button,input,select,textarea{font:inherit}button{cursor:pointer;color:inherit}bu
   .header-controls {margin-left:0}
   #language {padding-inline:5px;gap:3px}
 }
+.quota-notice:not([hidden]){display:flex;flex-wrap:wrap;gap:.4rem 1rem;align-items:center;justify-content:center;padding:12px clamp(16px,4vw,64px);background:#30271a;color:#f8dfae;border-block:1px solid #79603b;font-size:.95rem}.quota-notice span{font-size:.84rem}.quota-notice button{color:inherit;text-decoration:underline}.site-footer a.foot-guide{text-decoration:none}

@@ -1,7 +1,7 @@
 name: Browser acceptance
 on:
   push:
-    branches: [main, feature/round-table-v4]
+    branches: [main, feature/cross-device-voice-and-quota-protection]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [five, geometry]
+        suite: [five, geometry, free, quota, quota-numeric]
     name: Browser ${{ matrix.suite }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -37,11 +37,27 @@ jobs:
           AVALON_DB: ':memory:'
           SUITE: ${{ matrix.suite }}
         run: |
-          node server/local.mjs --port 8787 > runner-game.log 2>&1 &
+          if [[ "$SUITE" == quota ]]; then
+            export OWNER_ADMIN_TOKEN=$(openssl rand -hex 32)
+          fi
+          if [[ "$SUITE" == quota-numeric ]]; then
+            export AVALON_DB="$RUNNER_TEMP/v5-budget.sqlite" AVALON_QA_CLOCK="$RUNNER_TEMP/v5-clock-ms"
+            export QUOTA_LIMITS='{"workerRequests":1000}'
+            echo 0 > "$AVALON_QA_CLOCK"
+            node --import ./test/browser/quota-clock.mjs server/local.mjs --port 8787 > runner-game.log 2>&1 &
+          else
+            node server/local.mjs --port 8787 > runner-game.log 2>&1 &
+          fi
           game_pid=$!
           trap 'kill "$game_pid" 2>/dev/null || true' EXIT
           curl --retry 12 --retry-delay 1 --retry-connrefused --fail --silent http://127.0.0.1:8787/ > /dev/null
-          python test/browser/table.py http://127.0.0.1:8787/ --screenshots test-results --suite "$SUITE"
+          if [[ "$SUITE" == quota ]]; then
+            python test/browser/quota_ui.py http://127.0.0.1:8787/ --screenshots test-results
+          elif [[ "$SUITE" == quota-numeric ]]; then
+            python test/browser/quota_numeric.py http://127.0.0.1:8787/ --screenshots test-results
+          else
+            python test/browser/table.py http://127.0.0.1:8787/ --screenshots test-results --suite "$SUITE"
+          fi
       - name: Save screenshot artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -51,9 +67,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
   publish-synthetic-screenshots:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/round-table-v4' && github.repository == 'fhw0914/Avalon'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/cross-device-voice-and-quota-protection' && github.repository == 'fhw0914/Avalon'
     concurrency:
-      group: qa-round-table-v4-pngs
+      group: qa-v5-pngs
       cancel-in-progress: false
     needs: browser
     runs-on: ubuntu-latest

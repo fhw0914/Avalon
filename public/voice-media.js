@@ -1,0 +1,76 @@
+// The analyser taps the remote MediaStream independently. Exactly one path is
+// audible: the native inline media element, or a running Web Audio output gain.
+export function routeRemoteAudio(peer, volume, context) {
+  const audio = peer.audio;
+  if (!audio) return;
+  const gain = peer.graph?.gain;
+  if (gain) gain.gain.value = 0;
+  let route = 'muted';
+  if (volume > 0) {
+    let adjustable = volume === 1;
+    try { audio.volume = volume; adjustable = Math.abs(audio.volume - volume) < .01; } catch { /* OS controls volume */ }
+    if (!peer.nativeBlocked && adjustable) {
+      audio.muted = false;
+      route = 'native';
+    } else if (context?.state === 'running' && peer.graph) {
+      audio.muted = true;
+      try {
+        if (!peer.graph.gain) {
+          const output = context.createGain();
+          output.gain.value = 0;
+          peer.graph.analyser.connect(output);
+          output.connect(context.destination);
+          peer.graph.gain = output;
+        }
+        peer.graph.gain.gain.value = volume;
+        route = 'webaudio';
+      } catch { route = 'blocked'; }
+    } else { route = 'blocked'; }
+  }
+  audio.muted = route !== 'native';
+  audio.dataset.outputVolume = String(volume);
+  audio.dataset.outputRoute = route;
+  peer.route = route;
+  return route;
+}
+
+// Emit the portable candidate fields that the room accepts, including end of
+// gathering. Additional browser fields, candidate addresses and SDP are never
+// copied into the diagnostic panel.
+export function candidateMessage(candidate, mid, sdp = '') {
+  let value = candidate;
+  try { value = candidate?.toJSON?.() || candidate; } catch { /* older WebKit */ }
+  const data = {candidate:value?.candidate || '', sdpMid:value?.sdpMid ?? mid ?? '0', sdpMLineIndex:value?.sdpMLineIndex ?? 0};
+  const fragment = value?.usernameFragment || /(?:^|\s)ufrag\s+(\S+)/i.exec(data.candidate)?.[1] || /^a=ice-ufrag:([^\s]+)/m.exec(sdp)?.[1];
+  if (fragment) data.usernameFragment = fragment;
+  return data;
+}
+export function matchesIceDescription(candidate, description) {
+  if (!description) return false;
+  const fragment = candidate.usernameFragment || /(?:^|\s)ufrag\s+(\S+)/i.exec(candidate.candidate)?.[1];
+  if (!fragment) return true;
+  return [...description.sdp.matchAll(/^a=ice-ufrag:([^\s]+)/gm)].some(match => match[1] === fragment);
+}
+
+export function audioStats(report) {
+  const byId = new Map();
+  report.forEach(item => byId.set(item.id, item));
+  const values = [...byId.values()];
+  const rtp = type => values.filter(s => s.type === type && (s.kind || s.mediaType || 'audio') === 'audio' && !s.isRemote);
+  const incoming = rtp('inbound-rtp'), outgoing = rtp('outbound-rtp');
+  const total = (rows,key) => rows.some(r => Number.isFinite(r[key])) ? rows.reduce((s,r) => s + (r[key] || 0),0) : null;
+  const codecs = rows => [...new Set(rows.map(r => byId.get(r.codecId)?.mimeType).filter(Boolean))].join(', ');
+  const transport = values.find(s => s.type === 'transport' && s.selectedCandidatePairId);
+  const pair = byId.get(transport?.selectedCandidatePairId) || values.find(s => s.type === 'candidate-pair' && s.state === 'succeeded' && (s.nominated || s.selected));
+  const local = byId.get(pair?.localCandidateId), remote = byId.get(pair?.remoteCandidateId);
+  return {sent:total(outgoing,'packetsSent'),received:total(incoming,'packetsReceived'),samples:total(incoming,'totalSamplesReceived') ?? total(incoming,'jitterBufferEmittedCount'),
+    energy:total(incoming,'totalAudioEnergy'),lost:total(incoming,'packetsLost'),codecIn:codecs(incoming),codecOut:codecs(outgoing),
+    localType:local?.candidateType,remoteType:remote?.candidateType,protocol:local?.protocol, rttMs:Number.isFinite(pair?.currentRoundTripTime)?Math.round(pair.currentRoundTripTime*1000):null};
+}
+
+export function hasRelay(servers) {
+  return servers.some(server => [server.urls].flat().some(url => /^turns?:/i.test(url)));
+}
+export function directIceServers(servers) {
+  return servers.map(server => ({urls:[server.urls].flat().filter(url => /^stuns?:/i.test(url))})).filter(server => server.urls.length);
+}

@@ -68,7 +68,21 @@ async def capture(page, directory, name):
         await page.screenshot(path=directory / f'{name}.png', full_page=True)
 
 
-async def run(url, screenshots, executable=None):
+async def persistent_team(pages,state,members,team_state):
+    expected=sorted(p['seat'] for p in state['players'] if p['id'] in members)
+    for page in pages:
+        panel=page.locator('[data-current-team]')
+        await expect(panel).to_be_visible()
+        await expect(panel).to_have_attribute('data-team-state',team_state)
+        await expect(panel.locator('[data-team-seat]')).to_have_count(len(expected))
+        assert await panel.locator('[data-team-seat]').evaluate_all('a=>a.map(e=>+e.dataset.teamSeat)')==expected
+        for selector,key in [('.rt-seat.in-team','seatNumber'),('[data-plaque-seat].in-team:has([data-team-shield])','plaqueSeat')]:
+            match=page.locator(selector)
+            await expect(match).to_have_count(len(expected))
+            assert sorted(await match.evaluate_all('(a,k)=>a.map(e=>+e.dataset[k])',key))==expected
+
+
+async def run(url, screenshots, executable=None,mode='sequential'):
     expect.set_options(timeout=30_000)
     performance_errors=[]
     async with async_playwright() as framework:
@@ -153,8 +167,11 @@ async def run(url, screenshots, executable=None):
             await expect(control(pages[0],'saveSettings')).to_be_enabled()
             await pages[0].locator('[data-settings-tab="voiceRoom"]').click()
             await expect(pages[0].locator('[data-room-input="voiceEnabled"]')).to_be_checked()
-            await screenshot(pages[0],screenshots,'v4-voice-settings',pages[0].locator('dialog[open]'))
-            await control(pages[0],'close').click()
+            voice_mode=pages[0].locator('select[data-room-input=voiceMode]')
+            await voice_mode.select_option(mode)
+            await screenshot(pages[0],screenshots,'v5-mode-'+mode,pages[0].locator('dialog[open]'))
+            await perform(pages[0],'saveSettings','settings')
+            for page in pages:await expect(page.locator(f'[data-discussion-mode="{mode}"]')).to_be_visible()
 
             await asyncio.gather(*(perform(page, 'ready') for page in pages))
             await perform(pages[0], 'start')
@@ -246,23 +263,33 @@ async def run(url, screenshots, executable=None):
                     await perform(leader,'draft',locator=leader.locator(f'button[data-draft-seat="{pid}"]'))
                 state = await perform(leader,'initialTeam')
                 assert state['phase'] == 'discussion'
-                offset = positional.index(lead)+1
-                order = positional[offset:] + positional[:offset]
-                assert state['discussion']['order'] == order and order[-1] == lead
-                for page in pages:
-                    current=page.locator('.rt-seat.turn-current[data-current-speaker]')
-                    await expect(current).to_have_attribute('data-current-speaker',order[0])
-                    await expect(page.locator('.rt-seat-plaque.turn-current')).to_have_count(1)
-                    await expect(page.locator('[data-speech-order],[data-turn-seat],[data-next-speaker]')).to_have_count(0)
-                if attempt == 0:
-                    await screenshot(views[order[0]],screenshots,'v4-speaking-order')
-                for pid in order[:-1]:
-                    assert state['discussion']['speakerId'] == pid
-                    actor=views[pid]
-                    await expect(actor.locator('.rt-seat.turn-current')).to_have_attribute('data-seat-id',pid)
-                    await expect(actor.locator('[data-room-action="endVoiceTurn"]:visible')).to_have_count(1)
-                    state = await perform(actor,'endVoiceTurn')
-                assert state['phase'] == 'finalTeam'
+                submitted=list(members)
+                if not attempt:
+                    await persistent_team(pages,state,members,'initial')
+                    await screenshot(pages[0],screenshots,'v5-'+mode+'-initial-team')
+                    await screenshot(pages[1],screenshots,'v5-'+mode+'-mobile-team')
+                if mode=='free':
+                    for page in pages:
+                        await expect(page.locator('[data-current-speaker],[data-speaker-time],[data-room-action=endVoiceTurn]')).to_have_count(0)
+                    await expect(control(leader,'finalTeam')).to_be_enabled()
+                else:
+                    offset = positional.index(lead)+1
+                    order = positional[offset:] + positional[:offset]
+                    assert state['discussion']['order'] == order and order[-1] == lead
+                    for page in pages:
+                        current=page.locator('.rt-seat.turn-current[data-current-speaker]')
+                        await expect(current).to_have_attribute('data-current-speaker',order[0])
+                        await expect(page.locator('.rt-seat-plaque.turn-current')).to_have_count(1)
+                        await expect(page.locator('[data-speech-order],[data-turn-seat],[data-next-speaker]')).to_have_count(0)
+                    if attempt == 0:
+                        await screenshot(views[order[0]],screenshots,'v4-speaking-order')
+                    for pid in order[:-1]:
+                        assert state['discussion']['speakerId'] == pid
+                        actor=views[pid]
+                        await expect(actor.locator('.rt-seat.turn-current')).to_have_attribute('data-seat-id',pid)
+                        await expect(actor.locator('[data-room-action="endVoiceTurn"]:visible')).to_have_count(1)
+                        state = await perform(actor,'endVoiceTurn')
+                    assert state['phase'] == 'finalTeam'
                 if attempt == 0:
                     await screenshot(leader,screenshots,'v4-final-team')
                     for pid in [members[-1], positional[-1]]:
@@ -270,6 +297,9 @@ async def run(url, screenshots, executable=None):
                     members = members[:-1]+[positional[-1]]
                 state = await perform(leader,'finalTeam')
                 assert state['phase'] == 'vote' and set(state['team']) == set(members)
+                if not attempt:
+                    await persistent_team(pages,state,members,'final')
+                    await screenshot(pages[0],screenshots,'v5-'+mode+'-final-ballot')
                 decisions=[i<2 if not attempt else i!=attempt%5 for i in range(5)]
                 ballots=['approve' if decision else 'reject' for decision in decisions]
                 before = len(state['history'])
@@ -280,6 +310,7 @@ async def run(url, screenshots, executable=None):
                 state = await phase('voteReveal')
                 vote = state['history'][-1]
                 assert vote['approved'] == bool(attempt)
+                assert set(vote['initialTeam'])==set(submitted) and set(vote['team'])==set(members)
                 assert vote['votes']=={seat['playerId']:yes for seat,yes in zip(sessions,decisions)}
                 for page in pages:
                     await expect(page.locator('dialog[open] [data-vote-seat]')).to_have_count(5)
@@ -340,7 +371,8 @@ async def run(url, screenshots, executable=None):
 async def complete_suite(url,screenshots,executable,scope):
     from geometry_roles import run as full_table
     failures=[]
-    suites={'all':(run,full_table),'five':(run,),'geometry':(full_table,)}
+    async def free(url,photos,executable):await run(url,photos,executable,'free')
+    suites={'all':(run,full_table,free),'five':(run,),'geometry':(full_table,),'free':(free,)}
     for suite in suites[scope]:
         try:
             await suite(url,screenshots,executable)
@@ -355,6 +387,6 @@ if __name__ == '__main__':
     parser.add_argument('url', help='Full URL of a running test deployment, including the repository path.')
     parser.add_argument('--screenshots', type=Path)
     parser.add_argument('--chromium', help='Optional path to an installed Chromium executable.')
-    parser.add_argument('--suite', choices=['all','five','geometry'], default='all')
+    parser.add_argument('--suite', choices=['all','five','geometry','free'], default='all')
     args = parser.parse_args()
     asyncio.run(complete_suite(args.url,args.screenshots,args.chromium,args.suite))

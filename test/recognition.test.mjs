@@ -100,10 +100,6 @@ test('public attempt records retain both teams and every revealed vote; missions
     const initial=ids.slice(0,n),sabotage=roleId(r,'assassin');
     const final=[sabotage,...ids.filter(id=>id!==sabotage).slice(-n+1)];
     ct(r,leader,'initialTeam',{quest:q,team:initial},now);
-    while(r.phase==='discussion') {
-      const v=viewRoom(r,leader,now);
-      ct(r,v.discussion.speakerId,'endVoiceTurn',{epoch:v.voice.epoch},now);
-    }
     ct(r,leader,'finalTeam',{quest:q,team:final},now);
     const ballot=Object.fromEntries(ids.map((id,i)=>[id,attempt===1?i<5:i<6]));
     for(const id of ids.slice(0,-1)) ct(r,id,'vote',{approve:ballot[id]},now);

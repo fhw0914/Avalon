@@ -170,11 +170,6 @@ test('evil AI speeches remain in their authorized channel; good views and persis
     const team=r.players.slice(0,viewRoom(r,'host',base).questSizes[q-1]);
     const proposal={quest:q,team:team.map(p=>p.id)};
     act(r,leader.id,'initialTeam',proposal,base,leader.isBot?'bot':'human');
-    while (r.phase==='discussion') {
-      const speaker = r.players.find(p=>p.id===viewRoom(r,leader.id,base).discussion.speakerId);
-      const epoch = viewRoom(r,speaker.id,base).voice.epoch;
-      act(r,speaker.id,'endVoiceTurn',{epoch},base,speaker.isBot?'bot':'human');
-    }
     act(r,leader.id,'finalTeam',proposal,base,leader.isBot?'bot':'human');
     for(const p of r.players) act(r,p.id,'vote',{approve:true},base,p.isBot?'bot':'human');
     advanceClock(r,r.revealState.endsAt);
@@ -289,4 +284,32 @@ test('resumed V1 sequential discussion retains its original speech clock until t
   }
   assert.equal(r.phase,'vote');
   assert.equal(view().voice.channel,'off');
+});
+
+test('open-table bots yield after human chat, answer an addressed question and bound unsolicited comments',()=>{
+  const r=makeRoom(1,5,{voiceMode:'free',botSpeech:'text',botPersonality:'analytical'});
+  act(r,'host','start');
+  r.leaderId='host';
+  for(const p of r.players) act(r,p.id,'confirm',{},base,p.isBot?'bot':'human');
+  const team=['host',r.players.find(p=>p.isBot).id];
+  act(r,'host','initialTeam',{quest:1,team});
+  const target=r.players.find(p=>p.isBot);
+  const question='Seat '+target.seat+', how did you vote last time?';
+  act(r,'host','chat',{text:question},base+3900);
+  for(const offset of [4000,5000,6000]) advanceBots(r,base+offset);
+  assert.equal(r.chat.filter(m=>m.botSpeech).length,0);
+  const message=r.chat.find(m=>m.text===question);
+  advanceBots(r,base+6450);
+  const first=r.chat.find(m=>m.botSpeech);
+  assert.equal(first.replyTo,message.id);
+  assert.equal(first.playerId,target.id);
+  assert.ok(first.bilingual.en && first.bilingual.zh);
+  for(let i=0;i<75;i++) advanceBots(r,base+6500+i*1000);
+  const lines=r.chat.filter(m=>m.botSpeech);
+  assert.ok(lines.length<=2);
+  for(let i=1;i<lines.length;i++) assert.ok(lines[i].at-lines[i-1].at>=4000);
+  assert.equal(r.phase,'discussion');
+  assert.deepEqual(viewRoom(r,'host',base+82000).discussion.order,[]);
+  act(r,'host','finalTeam',{quest:1,team},base+82000);
+  assert.equal(r.phase,'vote');
 });

@@ -154,6 +154,41 @@ function advanceImmersiveBots(room,now) {
     timing.holdUntil=now+(room.playbackGate?0:Math.max(700,pace*.75));
     return true;
   }
+  const open=room.settings.voiceMode==='free';
+  const recentHuman=open && room.chat.findLast(m=>m.phaseId===phaseId && m.channel==='public' && m.playerId && !m.botSpeech);
+  const humanQuiet=!recentHuman || now-recentHuman.at>=2_500;
+  if (open && room.phase==='discussion') {
+    // Open tables have no per-seat microphone turns. Give people the floor, bound
+    // unsolicited comments and prefer an explicit question to a volunteer.
+    const duration={fast:7_000,standard:16_000,natural:25_000}[room.settings.botSpeed]??16_000;
+    const leader=seats.find(seat=>seat.id===room.leaderId);
+    if (leader && elapsed>=duration && (humanQuiet || elapsed>=duration*3)) {
+      act(leader.id,{type:'finishDiscussion'});
+      return true;
+    }
+    const lastLine=room.chat.findLast(m=>m.phaseId===phaseId && m.botSpeech && m.channel==='public');
+    const gap=Math.max(4_000,pace*3);
+    if (!humanQuiet || now-(lastLine?.at??room.phaseSince)<gap || timing.freeLines>=4) return false;
+    const volunteers=[];
+    for (const seat of seats) {
+      const view=structuredClone(viewRoom(room,seat.id,now));
+      const question=recentHuman?pendingBotQuestion(view):null;
+      if (question && say(view,profile(seat),'public','reply',question)) {
+        ++timing.freeLines;
+        return true;
+      }
+      if (!timing.spoken[seat.id] && seat.id!==leader?.id && seat.personality!=='quiet') volunteers.push([seat,view]);
+    }
+    if (timing.freeLines >= (recentHuman ? 2 : 1)) return false;
+    for (const [seat,view] of volunteers) {
+      timing.spoken[seat.id]=true;
+      if (say(view,profile(seat),'public','discussion')) {
+        ++timing.freeLines;
+        return true;
+      }
+    }
+    return false;
+  }
   for (const seat of seats) {
     if (elapsed<pace*(.5+jitter(seat.id,phaseId)*.65)) continue;
     const v=structuredClone(viewRoom(room,seat.id,now));
@@ -170,7 +205,7 @@ function advanceImmersiveBots(room,now) {
       }
       if (!timing.spoken[v.me]) {
         timing.spoken[v.me]=true;
-        if (say(v,opts,'public',v.phase==='initialTeam'?'initial':'final',pendingBotQuestion(v))) return true;
+        if ((!open || humanQuiet) && say(v,opts,'public',v.phase==='initialTeam'?'initial':'final',pendingBotQuestion(v))) return true;
       }
       act(v.me,{type:v.phase,quest:v.quest,team:v.team});
       return true;

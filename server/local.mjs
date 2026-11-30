@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
 import { WebSocketServer } from 'ws';
-import { handleApi, connectRoomChannel } from './api.mjs';
+import {LOCAL_DATABASE} from './resource-access.mjs';
+import { handleApi, connectRoomChannel, admitSocket } from './api.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mime = {
@@ -38,14 +39,16 @@ export function openLocalDatabase(filename) {
       throw error;
     }
   }
+  const pageCount=sqlite.prepare('PRAGMA page_count'),pageSize=sqlite.prepare('PRAGMA page_size');
   return {
+    [LOCAL_DATABASE]:true,
     close() { sqlite.close(); },
     prepare(sql) {
       const statement = sqlite.prepare(sql);
       return { bind(...args) {
         return {
           async first() { return statement.get(...args) ?? null; },
-          async all() { return { results:statement.all(...args) }; },
+          async all() { return {results:statement.all(...args),meta:{size_after:pageCount.get().page_count*pageSize.get().page_size}}; },
           async run() { return { meta: { changes: statement.run(...args).changes } }; }
         };
       }};
@@ -80,9 +83,11 @@ export function createLocalServer({
   publicPath = path.join(root, 'public'),
   browserQA = false,
   allowedOrigins = process.env.ALLOWED_ORIGINS || '',
-  voiceEnv = {STUN_URLS:process.env.STUN_URLS, TURN_URLS:process.env.TURN_URLS, TURN_SHARED_SECRET:process.env.TURN_SHARED_SECRET}
+  voiceEnv = {STUN_URLS:process.env.STUN_URLS, STUN_COST_MODE:process.env.STUN_COST_MODE, TURN_URLS:process.env.TURN_URLS, TURN_SHARED_SECRET:process.env.TURN_SHARED_SECRET, TURN_COST_MODE:process.env.TURN_COST_MODE},
+  quotaEnv = {QUOTA_LIMITS:process.env.QUOTA_LIMITS, OWNER_ADMIN_TOKEN:process.env.OWNER_ADMIN_TOKEN}
 } = {}) {
   const db = openLocalDatabase(databasePath);
+  const env={...voiceEnv,...quotaEnv,DB:db,ALLOWED_ORIGINS:allowedOrigins};
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://' + req.headers.host);
@@ -111,7 +116,7 @@ export function createLocalServer({
         headers, method: req.method, duplex: 'half',
         body: ['GET','HEAD','OPTIONS'].includes(req.method) ? undefined : Readable.toWeb(req)
       });
-      const result = await handleApi(request, { ...voiceEnv, DB: db, ALLOWED_ORIGINS: allowedOrigins });
+      const result = await handleApi(request, env);
       res.writeHead(result.status, Object.fromEntries(result.headers)).end(Buffer.from(await result.arrayBuffer()));
     } catch {
       if (!res.headersSent) res.writeHead(400);
@@ -119,18 +124,18 @@ export function createLocalServer({
     }
   });
   const events = new WebSocketServer({noServer:true,maxPayload:128*1024,perMessageDeflate:false});
-  server.on('upgrade',(req,socket,head)=>{
+  server.on('upgrade',async(req,socket,head)=>{
     const url=new URL(req.url,'http://'+req.headers.host);
     const match=/^\/api\/rooms\/(\d{6})\/events$/.exec(url.pathname);
-    if (!match) {socket.destroy();return;}
-    events.handleUpgrade(req,socket,head,channel=>{
-      try {
-        const request=new Request(url,{headers:req.headers.origin?{Origin:req.headers.origin}:{}});
-        connectRoomChannel(channel,request,{...voiceEnv,DB:db,ALLOWED_ORIGINS:allowedOrigins},match[1]);
-      } catch { channel.close(1008,'Room session closed'); }
-    });
+    if(!match){socket.destroy();return;}
+    const request=new Request(url,{headers:req.headers.origin?{Origin:req.headers.origin}:{}});
+    try{
+      await admitSocket(request,env);
+      events.handleUpgrade(req,socket,head,channel=>{
+        try{connectRoomChannel(channel,request,env,match[1]);}catch{channel.close();}
+      });
+    }catch{socket.destroy();}
   });
-  server.requestTimeout = 15_000;
   server.on('close', () => db.close());
   return server;
 }

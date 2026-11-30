@@ -23,6 +23,7 @@
   function gainFor(id) {
     const el=document.querySelector('audio[data-voice-audio="'+id+'"]');
     if(!el?.srcObject)return null;
+    if(!el.muted && !el.paused)return el.volume;
     for(const source of sources.get(el.srcObject)||[])for(const meter of edges.get(source)||[]){
       for(const gain of edges.get(meter)||[]){
         if(gain instanceof GainNode && edges.get(gain)?.some(target=>target instanceof AudioDestinationNode))return gain.gain.value;

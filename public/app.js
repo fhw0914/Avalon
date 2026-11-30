@@ -1,3 +1,4 @@
+import {quotaCache} from './quota-client.js';
 import {openRoomChannel} from './room-channel.js';
 import {icon} from './icons.js';
 import {translate} from './strings.js';
@@ -14,6 +15,44 @@ const store = {
   set(k,v) { try { localStorage.setItem('avalon.'+k,v); } catch { /* browser may block persistence */ } },
   remove(k) { try { localStorage.removeItem('avalon.'+k); } catch { /* unavailable */ } }
 };
+const budget=quotaCache(store,new URL(api||location.origin).host);
+let resetTimer;
+function paused(){return !session?.local && !!budget.read().QUOTA_STOPPED;}
+function budgetMessage(data) {
+  const recorded=budget.record(data);
+  if(!recorded) return;
+  if(!session?.local && data.error==='QUOTA_STOPPED'){
+    clearTimeout(pollTimer);roomChannel?.close();roomChannel=null;closeMedia();
+    if(dialog.open)dialog.close();
+    if(session)showRestore();else landing();
+  } else if(!session?.local && data.error==='QUOTA_OPTIONAL') {
+    disconnectVoice();
+    if(view)queueMicrotask(paintRoom);
+  }
+  paintBudget();
+}
+function paintBudget(){
+  clearTimeout(resetTimer);
+  const el=byId('quota-notice'),items=budget.read(),code=Object.keys(items)[0];
+  el.hidden=!code||!!session?.local;el.replaceChildren();
+  if(!code)return;
+  if(!el.hidden) {
+    const message=document.createElement('strong');message.textContent=t(code);el.append(message);
+    const stop=items[code];
+    const detail=document.createElement('span');
+    if(stop.resetAt)detail.textContent=t('quotaReset')+' '+new Date(stop.resetAt).toLocaleString(lang==='zh'?'zh-CN':'en');
+    else if(stop.reason==='sites-window-ended')detail.textContent=t('quotaWindow');
+    else detail.textContent=t('quotaManual');
+    el.append(detail);
+    if(stop.resetAt===null && stop.reason!=='sites-window-ended'){
+      const retry=document.createElement('button');retry.className='foot-guide';retry.textContent=t('quotaRecheck');
+      retry.onclick=()=>{budget.clearManual();paintBudget();if(session&&!session.local){startChannel(session);refresh();}else if(!session)landing();};
+      el.append(retry);
+    }
+  }
+  const times=Object.values(items).map(v=>v.resetAt).filter(Number.isFinite);
+  if(times.length)resetTimer=setTimeout(()=>{paintBudget();if(!paused()&&session&&!session.local){if(!roomChannel)startChannel(session);refresh();}else if(!session)landing();},Math.min(2147483000,Math.max(1,Math.min(...times)-Date.now()+50)));
+}
 let lang = store.get('language')==='en'?'en':'zh';
 let roomChannel, refreshOwner, desiredRevision=-1;
 let session = null, view = null, revision = -1, pollTimer, delay = 0, showingOffline = false;
@@ -51,7 +90,8 @@ function header() {
   byId('fullscreen').setAttribute('aria-label',t(fullscreen?'exitFull':'full'));
   byId('fullscreen').title=t(fullscreen?'exitFull':'full');
   byId('language-menu').querySelectorAll('[data-lang]').forEach(b=>b.setAttribute('aria-current',String(b.dataset.lang===lang)));
-  byId('footer').innerHTML='<span class="foot-name">AVALON</span><button class="foot-guide" data-nav="guide">'+t('guide')+'</button>';
+  byId('footer').innerHTML='<span class="foot-name">AVALON</span><button class="foot-guide" data-nav="guide">'+t('guide')+'</button><a class="foot-guide" href="./admin.html">'+t('quotaAdmin')+'</a>';
+  paintBudget();
 }
 function setLanguage(next) {
   if(!['zh','en'].includes(next)) return;
@@ -72,6 +112,7 @@ function landing() {
   byId('create-room').onclick=()=>openEntry('create');
   byId('join-room').onclick=()=>openEntry('join');
   byId('practice-room').onclick=()=>hasPractice()?reopenPractice():openEntry('practice');
+  paintBudget();
   if(reserve) byId('resume-seat').onclick=()=>resume(reserve);
 }
 function openEntry(mode,code='') {
@@ -95,6 +136,7 @@ function paintForm(values) {
 }
 async function request(path,{method='GET',body,token}={}) {
   if(path.startsWith('/api/rooms/practice/'))return practiceRequest(path,{method,body,token});
+  const limited=budget.forPath(path,body);if(limited)throw new Error(limited);
   if(session && roomChannel?.ready && token===session.token){
     const base='/api/rooms/'+session.code+'/';
     const op=method==='GET'&&path===base+'state'?'state':method==='POST'&&path===base+'voice'?'voice':null;
@@ -111,8 +153,11 @@ async function request(path,{method='GET',body,token}={}) {
     res=await fetch(api+path,{method,headers,body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(12000)});
   } catch {throw new Error('NETWORK');}
   let payload;
-  try {payload=await res.json();} catch {throw new Error('UNAVAILABLE');}
-  if(!res.ok) throw new Error(payload.error||'UNAVAILABLE');
+  try {payload=await res.json();} catch {
+    if(res.status===429){budgetMessage({error:'QUOTA_STOPPED',resetAt:null,reason:'provider-limit'});throw new Error('QUOTA_STOPPED');}
+    throw new Error('UNAVAILABLE');
+  }
+  if(!res.ok){budgetMessage(payload);throw new Error(payload.error||'UNAVAILABLE');}
   return payload;
 }
 async function enter(e) {
@@ -145,7 +190,7 @@ async function enter(e) {
     store.set('nickname',name);
     const seat={token:data.token,code:data.code,playerId:data.playerId};
     store.set(seatKey(data.code),JSON.stringify(seat));dialog.close();resume(seat,data);
-  } catch(e) {formError=e.message;formBusy=false;paintForm(fields);}
+  } catch(e) {formBusy=false;if(paused()){if(dialog.open)dialog.close();paintBudget();return;}formError=e.message;paintForm(fields);}
 }
 function usePractice(data) {
   resume({code:data.code,token:data.token,playerId:data.playerId,local:true},data);
@@ -158,6 +203,11 @@ async function reopenPractice() {
   } catch(e){roomUrl(null);landing();toast(t(e.message));}
 }
 function showRestore() {
+  if(paused()){
+    byId('footer').hidden=false;
+    main.innerHTML='<section class="restore-panel"><h2>'+t('quotaSeatSaved')+'</h2><button class="outline-btn" id="restore-back">'+t('back')+'</button></section>';
+    byId('restore-back').onclick=()=>detach(false);paintBudget();return;
+  }
   byId('footer').hidden=true;
   main.innerHTML='<section class="restore-panel"><h2>'+t(showingOffline?'offline':'restoring')+'</h2><div class="restore-actions"><button class="outline-btn" id="restore-back">'+t('back')+'</button>'+(showingOffline?'<button class="brass-btn" id="restore-retry">'+t('retry')+'</button>':'')+'</div></section>';
   byId('restore-back').onclick=()=>detach(false);const retry=byId('restore-retry');if(retry)retry.onclick=()=>refresh();
@@ -170,12 +220,12 @@ function closeMedia() {
 window.addEventListener('pagehide',()=>{closeMedia();roomChannel?.close();});
 window.addEventListener('pageshow',e=>{if(e.persisted&&session&&!session.local)startChannel(session);});
 function startChannel(seat) {
-  roomChannel?.close();
+  roomChannel?.close();if(paused())return;
   roomChannel=openRoomChannel(api,seat,data=>{if(session===seat)accept(data);},rev=>{
     if(session!==seat||rev<=revision)return;
     desiredRevision=Math.max(desiredRevision,rev);
     if(refreshOwner!==seat){clearTimeout(pollTimer);pollTimer=setTimeout(refresh,50);}
-  });
+  },budgetMessage);
 }
 function resume(seat,data) {
   if(session && session!==seat)closeMedia();
@@ -191,6 +241,7 @@ function toast(msg) {
   toastTimer=setTimeout(()=>el.hidden=true,3300);
 }
 function paintRoom() {
+  if(paused()){showRestore();return;}
   if(!view)return;
   byId('footer').hidden=true;
   if(!byId('room-root')) main.innerHTML='<div id="net-state" role="status"></div><div id="room-root"></div>';
@@ -201,7 +252,7 @@ function paintRoom() {
     return request(path,{...options,token:active.token});
   };
   renderRoom(byId('room-root'),view,{lang,act,leave,rules:()=>guide(),toast,refresh,session,settings:{},
-    mountVoice:active.local?null:mountVoice,voiceRequest,local:!!active.local,offline:showingOffline});
+    mountVoice:active.local||budget.read().QUOTA_OPTIONAL?null:mountVoice,voiceRequest,local:!!active.local,offline:showingOffline});
 }
 function accept(data) {
   if(!session||data.code!==session.code||data.playerId!==session.playerId||data.revision<revision||!data.state)return;
@@ -211,13 +262,13 @@ function accept(data) {
   paintRoom();
 }
 function schedule() {
-  clearTimeout(pollTimer);if(!session)return;
+  clearTimeout(pollTimer);if(!session||paused())return;
   const interval=document.hidden?12000:session.local?650:roomChannel?.ready?2600:3000;
   pollTimer=setTimeout(refresh,delay||((desiredRevision>revision)?60:interval));
 }
 async function refresh() {
   clearTimeout(pollTimer);
-  const active=session;if(!active||refreshOwner===active)return;
+  const active=session;if(!active||refreshOwner===active||paused())return;
   refreshOwner=active;
   try {
     const data=await request('/api/rooms/'+active.code+'/state',{token:active.token});
@@ -227,6 +278,7 @@ async function refresh() {
   } catch(e) {
     if(session!==active)return;
     if(['ACCESS','ROOM_NOT_FOUND'].includes(e.message)){detach(true);toast(t('noSeat'));return;}
+    if(paused()){showRestore();return;}
     showingOffline=true;delay=Math.min(12000,Math.max(2300,delay*2));if(view)paintRoom();else showRestore();
   } finally {if(refreshOwner===active)refreshOwner=null;if(session===active)schedule();}
 }
@@ -289,6 +341,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')setMenu(false)});
 window.addEventListener('avalon:language',e=>setLanguage(e.detail));
 document.addEventListener('fullscreenchange',header);
 document.addEventListener('visibilitychange',()=>{if(session)refresh()});
+window.addEventListener('storage',e=>{if(!e.key?.startsWith('avalon.quota.'))return;paintBudget();if(session&&!session.local){if(paused()){clearTimeout(pollTimer);roomChannel?.close();roomChannel=null;closeMedia();showRestore();}else if(!roomChannel){startChannel(session);refresh();}}});
 window.addEventListener('online',()=>{if(session)refresh()});
 header();
 const restore=savedSeat(inviteAtLoad||store.get('active'));

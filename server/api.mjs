@@ -1,3 +1,4 @@
+import {assertFreeHosting, primaryDB, guarded, measuredPayload, accountStatic, authorizeOwner, ownerResources} from './resource-access.mjs';
 import { attachRoomChannel, roomChanged } from './room-channel.mjs';
 import { handleVoice } from './voice.mjs';
 import {advanceBots} from './bots.mjs';
@@ -36,6 +37,7 @@ const errorStatuses = Object.freeze({
   GOOD_CANNOT_FAIL: 403, NOT_HOLDER: 403, ILLEGAL_TARGET: 400,
   NOT_ASSASSIN: 403, CHAT_TOO_FAST: 429, ROOM_NOT_FOUND: 404, BUSY: 503,
   SEAT_CHANGED: 409, SEAT_PENDING: 409, SEAT_EXPIRED: 409,
+  QUOTA_STOPPED:503, QUOTA_CREATE:503, QUOTA_ADMISSION:503, QUOTA_OPTIONAL:503, QUOTA_ROOMS:503,
   UNAVAILABLE: 503, RATE_LIMIT: 429, ORIGIN: 403, METHOD: 405
 });
 
@@ -65,7 +67,7 @@ function corsHeaders(request, env) {
   return {
     ...responseHeaders,
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Max-Age': '600'
   };
@@ -141,7 +143,13 @@ async function admit(db, request, now) {
 
 async function prune(db, now) {
   // Bound cleanup to keep a single user action short, even after periods of inactivity.
-  await db.prepare('DELETE FROM avalon_rooms WHERE code IN (SELECT code FROM avalon_rooms WHERE updated_at < ? LIMIT 16)')
+  // Empty child tables before removing a room. A cascading delete of an old
+  // room's entire signaling backlog cannot be bounded by the room row count.
+  await db.prepare('DELETE FROM avalon_voice_signals WHERE id IN (SELECT id FROM avalon_voice_signals WHERE expires<=? LIMIT 12)').bind(now).run();
+  await db.prepare('DELETE FROM avalon_voice_members WHERE rowid IN (SELECT rowid FROM avalon_voice_members WHERE seen<=? LIMIT 8)').bind(now-600_000).run();
+  await db.prepare('DELETE FROM avalon_rooms WHERE code IN (SELECT code FROM avalon_rooms WHERE updated_at < ? LIMIT 4) '+
+    'AND NOT EXISTS (SELECT 1 FROM avalon_voice_signals WHERE room=avalon_rooms.code) '+
+    'AND NOT EXISTS (SELECT 1 FROM avalon_voice_members WHERE room=avalon_rooms.code)')
     .bind(now - ROOM_TTL).run();
   await db.prepare('DELETE FROM avalon_limits WHERE bucket IN (SELECT bucket FROM avalon_limits WHERE expires_at < ? LIMIT 32)')
     .bind(now).run();
@@ -166,14 +174,14 @@ async function create(db, request, body) {
     const room = createRoom(code, seat.id, body.name, body.settings ?? {}, now);
     const sessions = { [seat.key]: { id: seat.id, recent: [] } };
     const result = await db.prepare(
-      'INSERT INTO avalon_rooms(code,payload,updated_at) VALUES (?,?,?) ON CONFLICT(code) DO NOTHING'
-    ).bind(code, JSON.stringify({ room, sessions }), now).run();
+      'INSERT INTO avalon_rooms(code,payload,updated_at) SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM avalon_rooms WHERE code=?) ON CONFLICT(code) DO NOTHING'
+    ).bind(code, measuredPayload({ room, sessions }), now,code).run();
     if (result.meta.changes) return { ...visible(room, seat.id, 1, now), token: seat.token };
   }
   fail('BUSY');
 }
 
-async function roomOperation(db, request, code, op, body) {
+async function roomOperation(db, env, request, code, op, body) {
   const joining = op === 'join';
   let seat, key;
   if (joining) {
@@ -185,7 +193,10 @@ async function roomOperation(db, request, code, op, body) {
   if (op === 'action' && (!body.action || typeof body.action !== 'object' || Array.isArray(body.action) ||
       typeof body.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(body.requestId))) fail('BAD_INPUT');
 
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+  // A state refresh can reserve storage before persisting a heartbeat. Keep
+  // even a pathological series of conflicts below D1's 50-query request cap.
+  const maxAttempts=op==='state'?6:MAX_ATTEMPTS;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const now = Date.now();
     const row = await db.prepare('SELECT payload,revision FROM avalon_rooms WHERE code=? AND updated_at>=?')
       .bind(code, now - ROOM_TTL).first();
@@ -221,11 +232,11 @@ async function roomOperation(db, request, code, op, body) {
       }
     }
     const nextRevision = row.revision + 1;
-    const update = room.players.length
-      ? db.prepare('UPDATE avalon_rooms SET payload=?,revision=?,updated_at=? WHERE code=? AND revision=?')
-        .bind(JSON.stringify({ room, sessions }), nextRevision, now, code, row.revision)
-      : db.prepare('DELETE FROM avalon_rooms WHERE code=? AND revision=?').bind(code, row.revision);
-    const result = await update.run();
+    const commit = () => db.prepare('UPDATE avalon_rooms SET payload=?,revision=?,updated_at=? WHERE code=? AND revision=?')
+      .bind(measuredPayload({room,sessions}), nextRevision, room.players.length ? now : 0, code, row.revision).run();
+    // Use a tombstone on the last exit. Indexed TTL pruning later clears it
+    // without an unbounded cascade through a busy room's old voice signals.
+    const result = op==='state' ? await guarded(db,env,'persist',null,0,commit) : await commit();
     if (result.meta.changes) {
       if (notifyPeers) roomChanged(code,nextRevision,room.players);
       const view = visible(room, id, nextRevision, now);
@@ -237,24 +248,55 @@ async function roomOperation(db, request, code, op, body) {
   fail('BUSY');
 }
 
+const maintenanceAt = new WeakMap();
+function media(db,env,code,key,body,workerRequests) {
+  return guarded(db,env,'voice',body,workerRequests,policy=>handleVoice(db,{...env,
+    TURN_COST_MODE:policy.pauseRelay||policy.disableOptional?'off':env.TURN_COST_MODE,
+    async maintainVoice(clean) {
+      const now=Date.now();
+      if((maintenanceAt.get(env.DB)??0)>now)return;
+      maintenanceAt.set(env.DB,now+45_000);
+      await guarded(db,env,'maintenance',null,0,clean);
+    }},code,key,body),true);
+}
+
 export function connectRoomChannel(socket, request, env, code) {
   corsHeaders(request,env);
-  const primary = () => env.DB.withSession ? env.DB.withSession('first-primary') : env.DB;
+  assertFreeHosting(env);
+  const db=primaryDB(env);
   const headers = token => new Request(request.url,{headers:{Authorization:'Bearer '+token}});
   attachRoomChannel(socket,code,
-    token => roomOperation(primary(),headers(token),code,'state',null),
-    async (token,body) => handleVoice(primary(),env,code,await readKey(headers(token)),body));
+    token => guarded(db,env,'state',null,0,()=>roomOperation(db,env,headers(token),code,'state',null),true),
+    async (token,body) => media(db,env,code,await readKey(headers(token)),body,0));
+}
+
+export function accountWorkerAsset(env) {return accountStatic(env);}
+export function admitSocket(request,env){
+  corsHeaders(request,env);
+  assertFreeHosting(env);
+  return guarded(primaryDB(env),env,'connect',null,1,()=>true);
 }
 
 export async function handleApi(request, env) {
-  let headers = { Vary: 'Origin' };
+  let headers = { Vary: 'Origin' },metered=false;
   try {
     headers = corsHeaders(request, env);
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
+    if (request.method === 'OPTIONS') {
+      await accountStatic(env);
+      return new Response(null, { status: 204, headers });
+    }
     const path = new URL(request.url).pathname;
+    if(path==='/api/admin/resources'){
+      await authorizeOwner(request,env);
+      if(!['GET','PATCH'].includes(request.method))fail('METHOD');
+      const patch=request.method==='PATCH'?await readJson(request,2048):null;
+      metered=true;
+      return json(await ownerResources(env,patch),headers);
+    }
+    assertFreeHosting(env);
     const socketRoute = /^\/api\/rooms\/(\d{6})\/events$/.exec(path);
     if (socketRoute && request.method==='GET' && request.headers.get('Upgrade')?.toLowerCase()==='websocket' && typeof WebSocketPair!=='undefined') {
-      if (!env.DB) fail('UNAVAILABLE');
+      metered=true;await admitSocket(request,env);
       const [client,server]=Object.values(new WebSocketPair());
       server.accept();
       connectRoomChannel(server,request,env,socketRoute[1]);
@@ -267,14 +309,22 @@ export async function handleApi(request, env) {
     const body = op === 'state' ? null : await readJson(request, op === 'voice' ? 120 * 1024 : MAX_BODY);
     if (!env.DB) fail('UNAVAILABLE');
     // Force fresh reads if the operator enabled D1 read replicas.
-    const db = env.DB.withSession ? env.DB.withSession('first-primary') : env.DB;
-    if (op === 'voice') return json(await handleVoice(db,env,match[1],await readKey(request),body), headers);
-    const output = op === 'create'
-      ? await create(db, request, body)
-      : await roomOperation(db, request, match[1], op, body);
+    const db=primaryDB(env);
+    if(op==='voice'){
+      const key=await readKey(request);
+      metered=true;return json(await media(db,env,match[1],key,body,1),headers);
+    }
+    const kind=op==='action' && ['start','rematch'].includes(body?.action?.type)?'start':op;
+    metered=true;
+    const output=await guarded(db,env,kind,body,1,()=>op==='create'
+      ? create(db,request,body) : roomOperation(db,env,request,match[1],op,body),true);
     return json(output, headers, op === 'create' ? 201 : 200);
   } catch (error) {
-    const code = Object.hasOwn(errorStatuses, error?.code) ? error.code : 'UNAVAILABLE';
-    return json({ error: code }, headers, errorStatuses[code]);
+    if(!metered)await accountStatic(env);
+    const trigger=String(error?.message).includes('QUOTA_ROOMS');
+    const code=trigger?'QUOTA_ROOMS':Object.hasOwn(errorStatuses,error?.code)?error.code:'UNAVAILABLE';
+    const quota=code.startsWith('QUOTA_');
+    return json(quota?{error:code,resetAt:error.resetAt??null,reason:error.reason??code}:{error:code},
+      headers,errorStatuses[code]);
   }
 }

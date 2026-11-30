@@ -6,7 +6,7 @@ from playwright.async_api import async_playwright,expect,Error
 from voice_ai import Client,HERE,enter,voice_btn,release_test_room,tones_match,read_tones,BROWSER_FLAGS
 
 
-async def participant(browser,url,index,code=None,phone=False):
+async def participant(browser,url,index,code=None,phone=False,probe_mode='cross-engine'):
     context=await browser.new_context(viewport={'width':390 if phone else 1366,'height':844 if phone else 768},
         has_touch=phone,locale='en-US')
     try:
@@ -15,7 +15,7 @@ async def participant(browser,url,index,code=None,phone=False):
         await context.grant_permissions(['microphone'])
     except Error as error:
         if 'permission' not in str(error).lower():raise
-    js=(HERE/'voice-probe.js').read_text().replace('__QA_MODE__',json.dumps('cross-engine')).replace('__QA_FREQUENCY__',str(360+135*index))
+    js=(HERE/'voice-probe.js').read_text().replace('__QA_MODE__',json.dumps(probe_mode)).replace('__QA_FREQUENCY__',str(360+135*index))
     await context.add_init_script(js)
     page=await context.new_page()
     page.set_default_timeout(35_000)

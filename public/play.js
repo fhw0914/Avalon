@@ -1,5 +1,5 @@
 import {icon,esc,count,btn,tag,option,playerName,avatar,person} from './room-format.js';
-import {numberedTable, privateClues, secretKnowledge, roundResult, resultRecord, seatReadback} from './round-panels.js';
+import {numberedTable, privateClues, secretKnowledge, roundResult, resultRecord, seatReadback, leaderCanDraft} from './round-panels.js';
 import {renderRecordPanel, recordLauncher, collapsedRail, clampWidth} from './match-records.js';
 import {seatingModal, seatingAction, selectLobbySeat, resetBotDestination, pickBotDestination, refreshSeatTimer, seatingUpdate} from './seating.js';
 import {phaseActions,assassination,victory} from './phase-actions.js';
@@ -50,7 +50,7 @@ function toggle(k,label,value){return '<label class="rt-switch"><span>'+esc(labe
 function panelTitle(label,i){return '<div class="rt-panel-title">'+icon(i,21)+'<h2>'+esc(label)+'</h2></div>'}
 function questTrack(s){
  const {v,t}=s, success=count(v.results,r=>r.success);
- const phase=v.phase==='discussion'&&v.discussion?.speakerId?
+ const phase=v.phase==='discussion'&&v.settings.voiceMode!=='free'&&v.discussion?.speakerId?
    t('speakerPhase',{n:v.players.find(p=>p.id===v.discussion.speakerId)?.seat??'—'}):t(v.phase);
  const track=v.questSizes.map((n,index)=>{
    const q=index+1,result=v.results.find(r=>r.quest===q),state=result?(result.success?'success':'fail'):'pending';
@@ -66,8 +66,10 @@ function toolButton(action,key,glyph,s) {
 }
 function roomHeading(s){
  const {v,t}=s,local=s.ctx.local||s.ctx.session?.local;
- return '<div class="v4-room-id">'+icon('shield',23)+'<div><small>'+esc(t(local?'practiceLocal':'room'))+'</small>'+
-   (local?'<strong>Avalon</strong>':'<button data-room-action="copyCode" class="rt-code" title="'+esc(t('copyCode'))+'">'+esc(v.code)+icon('copy',13)+'</button>')+'</div></div>';
+ const mode=v.settings.voiceMode==='free'?'free':'sequential';
+ return '<div class="rt-heading-mode"><div class="v4-room-id">'+icon('shield',23)+'<div><small>'+esc(t(local?'practiceLocal':'room'))+'</small>'+
+   (local?'<strong>Avalon</strong>':'<button data-room-action="copyCode" class="rt-code" title="'+esc(t('copyCode'))+'">'+esc(v.code)+icon('copy',13)+'</button>')+'</div></div>'+
+   '<span class="rt-mode-tag" data-discussion-mode="'+mode+'" title="'+esc(t('voiceMode')+' · '+t(mode))+'">'+icon(mode==='free'?'users':'clock',14)+esc(t(mode==='free'?'openModeShort':'turnModeShort'))+'</span></div>';
 }
 function roomTools(s){
  const {v}=s;
@@ -151,10 +153,11 @@ function settingsPanel(s){
  }else if(s.settingsTab==='voiceRoom'){
    const presets=[0,30,60,90,120], seconds=Number(f.voiceTurnSeconds);
    const custom=s.customTurn||!presets.includes(seconds);
-   body=(local?'':toggle('voiceEnabled',t('voiceEnabled'),f.voiceEnabled))+
-     '<p class="rt-help">'+esc(t('automaticVoice'))+'</p>'+
-     settingsRow(s,'turnPreset','voiceTurnSeconds',presets.map(n=>option(n,n?t('sec',{n}):t('unlimited'),!custom&&seconds===n)).join('')+option('custom',t('customTime'),custom))+
-     (custom?numberField(s,'voiceTurnSeconds','customSeconds',seconds,5,300):'')+'<p class="rt-help">'+esc(t('automaticHandoff'))+'</p>';
+   body=selectKeys(s,'voiceMode','voiceMode',['sequential','free'],f.voiceMode)+
+     '<p class="rt-help">'+esc(t(f.voiceMode==='free'?'openModeHint':'turnModeHint'))+'</p>'+
+     (f.voiceMode==='free'?'':settingsRow(s,'turnPreset','voiceTurnSeconds',presets.map(n=>option(n,n?t('sec',{n}):t('unlimited'),!custom&&seconds===n)).join('')+option('custom',t('customTime'),custom))+
+       (custom?numberField(s,'voiceTurnSeconds','customSeconds',seconds,5,300):'')+'<p class="rt-help">'+esc(t('automaticHandoff'))+'</p>')+
+     (local?'':toggle('voiceEnabled',t('voiceEnabled'),f.voiceEnabled));
 
  }else{
    body=settingsRow(s,'capacity','capacity',[5,6,7,8,9,10].filter(n=>n>=humans).map(n=>option(n,t('people',{n}),n===f.capacity)).join(''))
@@ -518,7 +521,7 @@ function setup(root){
    if(hit.dataset.kick){s.target=hit.dataset.kick;s.modal='kick';draw(s);return}
    if(hit.dataset.seatId||hit.dataset.plaquePlayer){
      const {v,t}=s,id=hit.dataset.seatId||hit.dataset.plaquePlayer;
-     if(!['propose','initialTeam','finalTeam'].includes(v.phase)||v.leaderId!==v.me||s.busy)return;
+     if(!leaderCanDraft(v)||s.busy)return;
      const remove=v.team.includes(id),limit=v.questSizes[v.quest-1];
      if(!remove&&v.team.length>=limit){s.ctx.toast(t('teamLimit',{n:limit}));return}
      act(s,'draft',{quest:v.quest,team:remove?v.team.filter(x=>x!==id):[...v.team,id]});
@@ -534,14 +537,16 @@ async function act(s,type,data={},onSuccess){
  if(s.busy)return;
  s.modalError=null;
  const {v}=s;
+ const givesUpFloor=handoffActions.has(type)&&!(type==='initialTeam'&&v.settings.voiceMode==='free');
  s.busy=true;draw(s);
  try{
    if(phaseAction.has(type))data.phaseId=v.phaseId;
-   if(handoffActions.has(type))window.dispatchEvent(new Event('avalon:voice-handoff'));
+   if(['draft','initialTeam','finalTeam'].includes(type)&&Number.isInteger(v.teamRevision))data.teamRevision=v.teamRevision;
+   if(givesUpFloor)window.dispatchEvent(new Event('avalon:voice-handoff'));
    const result=await s.ctx.act(type,data);
    if(result!==false)onSuccess?.();
  }catch(error){
-   if(handoffActions.has(type))window.dispatchEvent(new Event('avalon:voice-handoff-rejected'));
+   if(givesUpFloor)window.dispatchEvent(new Event('avalon:voice-handoff-rejected'));
    if(s.modal)s.modalError=error?.message||'UNAVAILABLE';
  }finally{s.busy=false;if(s.root.querySelector('.rt-shell'))draw(s)}
 }

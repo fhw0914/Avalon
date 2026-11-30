@@ -127,17 +127,18 @@ test('every rejected attempt and resolved Quest rotates leadership and regenerat
   assert.equal(r.leaderId,reveal.nextLeaderId);
 });
 
-test('deprecated free mode still runs initial, clockwise and locked final proposal stages with configurable reveals',()=>{
+test('open mode exposes public discussion and lets only the leader revise and lock the chosen quest',()=>{
   const r=setup(5,{voiceMode:'free',revealSeconds:3,targeting:true});
   start(r);
   const leader=r.leaderId;
   cmd(r,leader,'initialTeam',{quest:3,team:team(r)});
   assert.equal(r.phase,'discussion');
-  assert.equal(viewRoom(r,'h2',T).discussion.speakerId,r.speakingOrder[0]);
-  rejects('WRONG_PHASE',()=>cmd(r,leader,'finalTeam',{quest:3,team:team(r)}));
-  rejects('WRONG_PHASE',()=>cmd(r,'h2','finishDiscussion'));
-  rejects('WRONG_PHASE',()=>cmd(r,leader,'draft',{quest:3,team:team(r)}));
-  while(r.phase==='discussion') pass(r,T);
+  assert.deepEqual(viewRoom(r,'h2',T).discussion,{order:[],speakerId:null,nextSpeakerId:null,completed:[],endsAt:null,canSkip:false});
+  rejects('NOT_LEADER',()=>cmd(r,'h2','finalTeam',{quest:3,team:team(r)}));
+  rejects('NOT_LEADER',()=>cmd(r,'h2','finishDiscussion'));
+  rejects('NOT_LEADER',()=>cmd(r,'h2','draft',{quest:3,team:team(r)}));
+  cmd(r,leader,'draft',{quest:3,team:[]});
+  for (const id of ids(r)) assert.deepEqual(viewRoom(r,id,T).team,[]);
   rejects('ILLEGAL_QUEST',()=>cmd(r,leader,'finalTeam',{quest:1,team:team(r)}));
   cmd(r,leader,'finalTeam',{quest:3,team:team(r)});
   for(const id of ids(r)) cmd(r,id,'vote',{approve:true});
@@ -290,9 +291,9 @@ test('host can recover a long unresponsive floor only at the current epoch witho
   rejects('STALE_PHASE',()=>cmd(r,r.hostId,'skipAbsentSpeaker',{epoch},T+300_002));
 });
 
-test('duration presets and a custom clock expire server-side; previously saved free discussion resumes in strict order',()=>{
+test('duration presets and a custom clock expire in turn-based mode; saved open games retain their choice and turn limit',()=>{
   for(const seconds of [5,30,60,76,90,120,300]) {
-    const r=setup(5,{voiceTurnSeconds:seconds,voiceMode:'free',voiceDuringVote:true,extraDiscussion:true});
+    const r=setup(5,{voiceTurnSeconds:seconds,voiceMode:'sequential',voiceDuringVote:true,extraDiscussion:true});
     start(r);initial(r);
     assert.equal(r.settings.voiceDuringVote,false);
     assert.equal(r.settings.extraDiscussion,false);
@@ -309,10 +310,10 @@ test('duration presets and a custom clock expire server-side; previously saved f
   Object.assign(r.settings,{voiceMode:'free',voiceDuringVote:true,extraDiscussion:true});
   r.speechEndsAt=null;
   assert.equal(advanceClock(r,T+1),true);
-  assert.equal(r.speechEndsAt,T+90_001);
+  assert.equal(r.speechEndsAt,null);
   assert.equal(r.settings.voiceTurnSeconds,90);
   assert.equal(r.attemptId,id);
-  assert.equal(viewRoom(r,r.hostId,T+1).discussion.speakerId,r.speakingOrder[0]);
+  assert.equal(viewRoom(r,r.hostId,T+1).discussion.speakerId,null);
   r.phase='freeDiscussion';
   assert.equal(viewRoom(r,r.hostId,T+2).voice.channel,'off');
   assert.equal(advanceClock(r,T+2),true);
@@ -343,4 +344,31 @@ test('text uses the same private and turn permissions independently of microphon
   cmd(r,evil,'chat',{text:'private table',channel:'evil'},T+1000);
   assert.ok(viewRoom(r,evil,T).chat.some(m=>m.text==='private table'));
   assert.ok(!viewRoom(r,good,T).chat.some(m=>m.text==='private table'));
+});
+
+test('only the lobby host selects the mode, and a rematch permits a new choice',()=>{
+  const r=setup(5);
+  assert.equal(viewRoom(r,'h1',T).settings.voiceMode,'sequential');
+  rejects('HOST_ONLY',()=>cmd(r,'h2','settings',{settings:{voiceMode:'free'}}));
+  rejects('INVALID_CONFIG',()=>cmd(r,'h1','settings',{settings:{voiceMode:'invalid'}}));
+  cmd(r,'h1','settings',{settings:{voiceMode:'free'}});
+  assert.ok(ids(r).every(id=>viewRoom(r,id,T).settings.voiceMode==='free'));
+  start(r);initial(r);
+  rejects('WRONG_PHASE',()=>cmd(r,'h1','settings',{settings:{voiceMode:'sequential'}}));
+  for (let rejection=0;rejection<5;rejection++) {
+    if (rejection) initial(r,T);
+    cmd(r,r.leaderId,'finalTeam',{quest:1,team:team(r)});
+    for(const id of ids(r)) cmd(r,id,'vote',{approve:false});
+    advanceClock(r,r.revealState.endsAt);
+    if(rejection<4) {
+      const v=viewRoom(r,r.hostId,T);
+      assert.deepEqual(v.team,[]);assert.deepEqual(v.initialTeam,[]);assert.deepEqual(v.finalTeam,[]);
+      assert.ok(v.history[rejection].finalTeam.length===2);
+    }
+  }
+  assert.equal(r.phase,'ended');
+  cmd(r,'h1','rematch');cmd(r,'h1','settings',{settings:{voiceMode:'sequential'}});
+  start(r);initial(r);
+  assert.equal(viewRoom(r,'h2',T).discussion.speakerId,'h2');
+  rejects('WRONG_PHASE',()=>cmd(r,r.leaderId,'finalTeam',{quest:1,team:team(r)}));
 });

@@ -32,7 +32,8 @@ function run(difficulty,n,preset,rep) {
   }});
   const ids=Array.from({length:n},(_,i)=>'seat'+(i+1));
   const opts=ids.map((_,i)=>({difficulty,personality:styles[(rep+i)%styles.length],rng:random(seed*(i+1)+971*(i+2))}));
-  const room=createRoom('900000',ids[0],'Seat 1',{capacity:n,preset,lady:n>=7,targeting:rep%2===1,botSpeech:'text',takeover:true,takeoverSeconds:15},1);
+  const voiceMode=rep%2?'free':'sequential';
+  const room=createRoom('900000',ids[0],'Seat 1',{capacity:n,preset,voiceMode,lady:n>=7,targeting:rep%2===1,botSpeech:'text',takeover:true,takeoverSeconds:15},1);
   ids.slice(1).forEach((id,i)=>joinRoom(room,id,'Seat '+(i+2),2));
   ids.forEach(id=>applyAction(room,id,{type:'ready',ready:true},3));
   applyAction(room,ids[0],{type:'start',phaseId:room.phaseId},4);
@@ -59,10 +60,12 @@ function run(difficulty,n,preset,rep) {
       continue;
     }
     if(room.phase==='discussion'){
-      const speaker=viewRoom(room,ids[0],now).discussion.speakerId;
+      const cursor=viewRoom(room,ids[0],now).discussion.speakerId;
+      const speaker=cursor??ids[(ids.indexOf(room.leaderId)+1+rep%(n-1))%n];
       const view=viewRoom(room,speaker,now);
       recordLine(view,botSpeech(view,opts[ids.indexOf(speaker)]));
-      submit(speaker,{type:'endVoiceTurn',phaseId:initial,epoch:view.voice.epoch});
+      if (cursor) submit(speaker,{type:'endVoiceTurn',phaseId:initial,epoch:view.voice.epoch});
+      else submit(room.leaderId,{type:'finishDiscussion',phaseId:initial});
       continue;
     }
     let progressed=false;
@@ -103,7 +106,7 @@ function run(difficulty,n,preset,rep) {
     if(!progressed)throw Error('No decision available: '+room.phase+' '+difficulty);
   }
   const matchMs=performance.now()-start;
-  return {seed,difficulty,players:n,preset,targeting:Number(rep%2===1),lady:Number(n>=7),
+  return {seed,difficulty,discussion_mode:voiceMode,players:n,preset,targeting:Number(rep%2===1),lady:Number(n>=7),
     good_win:Number(room.winner==='good'),evil_win:Number(room.winner==='evil'),quests:room.results.length,
     good_quests:room.results.filter(r=>r.success).length,assassinations:Number(room.targetId!=null),
     merlin_hits:Number(room.ending==='merlinFound'),good_proposals:goodProposals,clean_good_proposals:clean,

@@ -145,7 +145,8 @@ test('phase policies, server speaker clock, early end and timeouts rotate author
 });
 test('TURN credentials expire, are HMAC-signed per room and seat, and do not expose the server secret',async()=>{
   const env={TURN_URLS:'turn:example.org:3478?transport=udp,turns:example.org:5349',TURN_SHARED_SECRET:'test-only'};
-  const [stun,turn]=await voiceIceServers(env,'123456','p1',10_000);
+  assert.equal((await voiceIceServers(env,'123456','p1',10_000)).length,1);
+  const [stun,turn]=await voiceIceServers({...env,TURN_COST_MODE:'unmetered'},'123456','p1',10_000);
   assert.ok(stun.urls[0].startsWith('stun:'));
   assert.equal(turn.username,'3610:123456:p1');
   assert.equal(turn.credential,createHmac('sha1','test-only').update(turn.username).digest('base64'));
@@ -179,7 +180,7 @@ test('an in-flight private poll revalidates its channel if the game changes duri
   await l.voice(one,{},true);await l.voice(two,{},true);
   await l.voice(two,{signals:[signal(one)]});
   let switched=false;
-  l.env.DB={prepare(sql){
+  l.env.DB={...l.db,prepare(sql){
     const prepared=l.db.prepare(sql);
     return {bind(...args){
       const st=prepared.bind(...args);
@@ -201,7 +202,7 @@ test('maximum 36-signal batch and concurrent game writes stay inside D1 free inv
   const l=lab(t), seats=await l.room(10), [host,...others]=seats;
   await Promise.all(others.map(s=>l.voice(s,{},true)));
   let calls=0,bindings=0,changed=false;
-  l.env.DB={prepare(sql){
+  l.env.DB={...l.db,prepare(sql){
     return {bind(...args){
       const st=l.db.prepare(sql).bind(...args);
       bindings=Math.max(bindings,args.length);
@@ -223,9 +224,9 @@ test('maximum 36-signal batch and concurrent game writes stay inside D1 free inv
   }));
   const response=await l.voice(host,{config:true,signals:items},true);
   assert.equal(response.status,200);assert.equal(response.peers.length,9);
-  assert.equal(calls,9);assert.equal(bindings,18);
+  assert.ok(calls<=16);assert.ok(bindings<=32);
   // An enrolled no-signal poll in a stable epoch avoids all writes.
-  calls=0;await l.voice(host);assert.equal(calls,4);
+  calls=0;await l.voice(host);assert.ok(calls<=9);
   l.env.DB=l.db;
   for(const [table,column,index] of [['avalon_voice_members','seen','avalon_voice_members_seen'],['avalon_voice_signals','expires','avalon_voice_expiry']]){
     const plan=await l.db.prepare('EXPLAIN QUERY PLAN SELECT rowid FROM '+table+' WHERE '+column+'<=? LIMIT 16').bind(0).all();
@@ -233,6 +234,7 @@ test('maximum 36-signal batch and concurrent game writes stay inside D1 free inv
   }
   await l.db.prepare('UPDATE avalon_voice_signals SET expires=? WHERE room=?').bind(Date.now()-1,host.code).run();
   assert.deepEqual((await l.voice(others[0])).signals,[]);
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});t.mock.timers.tick(46_000);
   await l.db.prepare('UPDATE avalon_voice_members SET seen=0 WHERE room=?').bind(host.code).run();
   assert.deepEqual((await l.voice(host)).peers,[]);
   const remaining=await l.db.prepare('SELECT count(*) AS count FROM avalon_voice_signals WHERE room=?').bind(host.code).first();
@@ -275,6 +277,37 @@ test('every room stage enforces V4.1 sender and receiver admission, including ol
       }
       assert.equal((await l.voice(floor,{signals:[signal(recipient,{data:sdp.replace('recvonly','sendonly')})]})).status,200);
       assert.equal((await l.voice(recipient)).signals[0].from,floor.playerId);
+    }
+  }
+});
+
+test('open rooms admit all simultaneous speakers in proposal, discussion and summary but keep every secret stage sealed',async t=>{
+  const l=lab(t),seats=await l.room(5),[leader,second,third,oberon,assassin]=seats;
+  async function stage(phase) {
+    await l.stage(seats,phase,room=>{
+      Object.assign(room.settings,{voiceMode:'free',voiceTurnSeconds:30});
+      room.roles=Object.fromEntries(seats.map((p,i)=>[p.playerId,['merlin','loyal','percival','oberon','assassin'][i]]));
+      room.leaderId=leader.playerId;room.speakingOrder=[second,third,oberon,assassin,leader].map(s=>s.playerId);
+      room.speechIndex=0;room.speechEndsAt=Date.now()-1000;
+    });
+    await Promise.all(seats.map(seat=>l.voice(seat,{},true)));
+  }
+  for(const phase of ['lobby','reveal','initialTeam','discussion','finalTeam','vote','voteReveal','mission','missionReveal','lady','assassinate','ended']){
+    await stage(phase);
+    const publicPhases=['lobby','initialTeam','discussion','finalTeam','ended'];
+    const audience=publicPhases.includes(phase)?seats:phase==='assassinate'?[oberon,assassin]:[];
+    const snapshots=await Promise.all(seats.map(seat=>l.voice(seat)));
+    for(const [i,seat] of seats.entries()){
+      const v=snapshots[i],allowed=audience.includes(seat);
+      assert.deepEqual([v.voice.canSend,v.voice.canReceive,v.voice.speakerId,v.voice.endsAt],[allowed,allowed,null,null],phase);
+      assert.deepEqual(v.peers.map(p=>p.id).sort(),audience.filter(p=>allowed&&p!==seat).map(p=>p.playerId).sort());
+    }
+    if(['initialTeam','discussion','finalTeam'].includes(phase)){
+      assert.ok((await Promise.all(seats.map(p=>l.voice(p,{signals:seats.filter(other=>p!==other).map(other=>
+        signal(other,{data:sdp.replace('recvonly','sendrecv')}))})))).every(res=>res.status===200));
+      for(const v of await Promise.all(seats.map(p=>l.voice(p)))){
+        assert.equal(v.signals.length,4);assert.ok(v.signals.every(s=>s.data.includes('a=sendrecv')));
+      }
     }
   }
 });

@@ -75,6 +75,10 @@
 .rr-field{display:grid;grid-template-columns:minmax(62px,32%) minmax(0,1fr);gap:5px;align-items:start;margin:5px 0}
 .rr-field dt{padding-top:1px}
 .rr-field dd{margin:0;display:flex;gap:4px 8px;align-items:center;flex-wrap:wrap;font-size:.85rem;color:#f0e6cf}
+.rr-active-proposal{padding-bottom:5px;border-bottom:1px solid #665c42;background:#9b793010}
+.rr-active-proposal dl{margin:4px 0 8px}
+.rr-field [data-record-field=added] .rr-seat b{border-color:#83a48d;color:#d4e7cf}
+.rr-field [data-record-field=removed] .rr-seat b{border-color:#ab8372;color:#f0cec0}
 .rr-detail h4{font-size:.93rem;margin:11px 0 6px}
 .rr-vote-line{display:grid;grid-template-columns:29% minmax(0,1fr);gap:4px;margin:4px 0;align-items:start}
 .rr-vote-line>b{font-size:.79rem;gap:3px;font-weight:550}

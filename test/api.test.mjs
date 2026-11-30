@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { WebSocket } from 'ws';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -225,7 +226,7 @@ test('host fill recalculates open seats when a join commits during the request',
 
   // Let a sixth human commit after fill reads the room and before its first conditional write.
   let lateSeat;
-  const racing = connect({prepare(sql) {
+  const racing = connect({...db,prepare(sql) {
     const prepared = db.prepare(sql);
     if (!sql.startsWith('UPDATE avalon_rooms')) return prepared;
     return {bind(...args) {
@@ -258,9 +259,11 @@ test('racing ten simultaneous commands retry stale updates against real SQLite',
   t.after(()=>db.close());
   let conflicts = 0;
   const delayed = {
+    ...db,
     prepare(sql) { return { bind(...args) {
       const statement = db.prepare(sql).bind(...args);
       return {
+        ...statement,
         async first() {
           const snapshot = await statement.first();
           await new Promise(r=>setTimeout(r,3));
@@ -444,4 +447,69 @@ test('HTTP shuffle ballots bind to the roster, close at expiry, and do not discl
   assert.equal((await c.action(alice,reply(swap,true))).body.error,'WRONG_PHASE');
   assert.deepEqual(soFar(await c.state(host)),soFar(initial));
   for (const seat of [host,alice,bob]) assert.equal((await c.state(seat)).private.seatRequest,null);
+});
+
+test('subscribers see every draft edit, including empty teams, the locked ballot and recorded replacements', {timeout:10000}, async t=>{
+  const {origin}=await serve(t),c=http(origin);
+  const host=await c.create('Captain',{voiceMode:'free',revealSeconds:2});
+  const seats=[host,...await Promise.all(['North','South','West','East'].map(name=>c.join(host.code,name)))];
+  await startGame(c,seats);
+  const initial=await c.state(host),leader=byId(seats,initial.leaderId);
+  const viewers=seats.filter(p=>p!==leader).slice(0,2), peers=[];
+  t.after(()=>peers.forEach(ws=>ws.terminate()));
+  let serial=1;
+  function receive(ws,accept) {
+    return new Promise(resolve=>{
+      const onMessage=raw=>{const msg=JSON.parse(raw);
+        if (!accept(msg)) return;
+        ws.off('message',onMessage);resolve(msg);
+      };
+      ws.on('message',onMessage);
+    });
+  }
+  for(const viewer of viewers) {
+    const ws=new WebSocket(origin.replace('http:','ws:')+'/api/rooms/'+host.code+'/events');
+    peers.push(ws);await once(ws,'open');
+    const res=receive(ws,m=>m.id===serial);
+    ws.send(JSON.stringify({op:'open',id:serial,token:viewer.token}));
+    assert.equal((await res).result.state.me,viewer.playerId); serial++;
+  }
+  async function observed(type,team,prior) {
+    const notifications=peers.map(ws=>receive(ws,m=>m.changed));
+    const result=await c.act(leader,{type,team,quest:1,phaseId:prior.phaseId,teamRevision:prior.teamRevision});
+    for(const note of await Promise.all(notifications)) assert.equal(note.changed,result.revision);
+    const states=await Promise.all(peers.map(ws=>{
+      const id=serial++,response=receive(ws,m=>m.id===id);
+      ws.send(JSON.stringify({op:'state',id}));return response;
+    }));
+    for (const [index,{result:copy}] of states.entries()) {
+      assert.equal(copy.state.me,viewers[index].playerId);
+      assert.deepEqual(copy.state.team,team);
+      for (const field of ['teamRevision','initialTeam','finalTeam','teamChanges','phase','phaseId'])
+        assert.deepEqual(copy.state[field],result.state[field]);
+      assert.equal(copy.state.revealed,null);
+    }
+    return result.state;
+  }
+  const [a,b,d]=initial.players.map(p=>p.id);
+  let view=await observed('draft',[a,b],initial);
+  view=await observed('draft',[],view);
+  const outOfDate=await c.action(leader,{type:'draft',quest:1,team:[a,b],phaseId:initial.phaseId,teamRevision:initial.teamRevision});
+  assert.equal(outOfDate.body.error,'STALE_PHASE');
+  view=await observed('initialTeam',[a,b],view);
+  assert.deepEqual(view.initialTeam,[a,b]);assert.deepEqual(view.finalTeam,[]);
+  view=await observed('draft',[d],view);
+  view=await observed('draft',[b,d],view);
+  assert.deepEqual(view.teamChanges,{removed:[a],added:[d]});
+  view=await observed('finalTeam',[b,d],view);
+  assert.deepEqual(view.finalTeam,[b,d]);
+  assert.equal(view.phase,'vote');
+  assert.equal((await c.action(leader,{type:'draft',quest:1,team:[],phaseId:view.phaseId})).body.error,'WRONG_PHASE');
+  for(const seat of seats) await c.act(seat,{type:'vote',phaseId:view.phaseId,approve:false});
+  const verdict=await c.state(viewers[0]);
+  assert.equal(verdict.history.length,1);
+  assert.deepEqual(verdict.reveal.initialTeam,[a,b]);
+  assert.deepEqual(verdict.reveal.finalTeam,[b,d]);
+  assert.deepEqual(verdict.history[0].teamChanges,{added:[d],removed:[a]});
+  for (const ws of peers) ws.terminate();
 });

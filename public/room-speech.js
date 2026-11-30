@@ -24,6 +24,8 @@ export function createRoomSpeech({getState,onAction,onChange,onResult,onError,wi
   const changed=()=>onChange?.();
   const clock=()=>Date.now();
   let enabled=false,disposed=false,sessionKey='',contextKey='',language='',deadline=null;
+  let humanSpeaking=false;
+  const openConversation=v=>v.settings.voiceMode==='free' && ['initialTeam','discussion','finalTeam'].includes(v.phase);
   let recognition=null,buffer='',recognitionKey='',finishing=false;
   let seen=new Set(),completed=new Set(),queue=[],current=null,last=null,notice=null;
   let ackBusy='',ackRetry=0,preferenceBusy=false,restoreDisabled=false,hiddenPaused=false;
@@ -140,6 +142,9 @@ export function createRoomSpeech({getState,onAction,onChange,onResult,onError,wi
     for(const m of chat){
       const required=gate?.needsAck&&m.id===gate.messageId;
       if((seen.has(m.id)&&!required)||!m.botSpeech||completed.has(m.id)||current?.msg.id===m.id||queue.some(x=>x.id===m.id))continue;
+      // Speech stays in the written record. Yield the local speaker to live people
+      // without transmitting a waveform, activity log or transcript to the game.
+      if(humanSpeaking && openConversation(v)){completed.add(m.id);continue;}
       if(required&&(isMuted(m.playerId)||globalMute()||!enabled)){completed.add(m.id);continue;}
       if(enabled&&!silence&&audible(v,m,clock())&&!isMuted(m.playerId))queue.push(m);
     }
@@ -269,6 +274,12 @@ export function createRoomSpeech({getState,onAction,onChange,onResult,onError,wi
   };
   const offline=()=>{stopInput(false);clearCurrent();queue=[];changed();};
   const speakers=e=>{if(e.detail?.muted)mutePlayback();else update();};
+  const activity=e=>{
+    humanSpeaking=e.detail?.active===true;
+    const v=getState()?.view;
+    if(humanSpeaking && v && openConversation(v) && (current?.kind==='live' || queue.length)) mutePlayback();
+  };
+  win.addEventListener('avalon:humanSpeaking',activity);
   win.addEventListener('offline',offline);
   win.addEventListener('avalon:speakerMute',speakers);
   doc.addEventListener('visibilitychange',hidden);
@@ -283,6 +294,7 @@ export function createRoomSpeech({getState,onAction,onChange,onResult,onError,wi
     get supportsDictation(){return !!recognitionType()&&win.isSecureContext!==false;},
     destroy(){
       disposed=true;stopInput(false);clearCurrent();queue=[];clearTimeout(deadline);output.close();
+      win.removeEventListener('avalon:humanSpeaking',activity);
       win.removeEventListener('offline',offline);win.removeEventListener('avalon:speakerMute',speakers);
       doc.removeEventListener('visibilitychange',hidden);
     }
