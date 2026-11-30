@@ -275,3 +275,20 @@ test('saved games with the original private view retain the same role-specific c
     assert.deepEqual(attr(numberedTable(s),'data-private-seat-mark'),expectedMarks);
   }
 });
+
+test('host pennant and seat readback follow ownership independently of the Leader crown',()=>{
+  const r=create(5);
+  const before=numberedTable(state(r,'p3'));
+  assert.equal((before.match(/\broom-host\b/g)||[]).length,2);
+  assert.match(before,/data-lobby-seat="1"[^>]+aria-label="[^"]*Host/i);
+  act(r,'p1','requestHostTransfer',{target:'p2'});
+  act(r,'p2','respondHostTransfer',{id:r.hostTransfer.id,accept:true});
+  start(r);
+  r.leaderId='p1';
+  const s=state(r,'p3','zh');
+  const after=numberedTable(s);
+  assert.match(after,/class="rt-seat occupied room-host" data-seat-id="p2"/);
+  assert.match(after,/class="rt-seat occupied leader" data-seat-id="p1"/);
+  assert.ok(seatReadback(s,'p2')[1].includes('房主'));
+  assert.ok(!seatReadback(s,'p1')[1].includes('房主'));
+});

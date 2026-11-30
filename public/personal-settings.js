@@ -1,3 +1,4 @@
+import {appearanceGroup,mountAppearance} from './appearance-settings.js';
 import {btn,esc,option} from './room-format.js';
 import {personalVoiceFor} from './voice.js';
 
@@ -31,7 +32,7 @@ export function personalSettings(s){
   const display=field(w('language'),'<select data-personal-language>'+option('zh','简体中文',s.ctx.lang==='zh')+option('en','English',s.ctx.lang==='en')+'</select>')+
     toggle(s.t('motion'),'data-room-input="motion"',s.prefs.motion)+toggle(s.t('sound'),'data-room-input="sound"',s.prefs.sound)+
     (typeof document!=='undefined'&&(document.fullscreenElement||document.fullscreenEnabled)?actions(btn('fullscreen',s.t(document.fullscreenElement?'exitFull':'fullscreen'),'full')):'');
-  let html=group('display',w('display'),display);
+  let html=group('display',w('display'),display)+appearanceGroup(s.ctx.lang,s.appearanceOpen);
   if(!local){
     const live=!!s.ctx.mountVoice&&v.settings.voiceEnabled!==false;
     const controls=note('','data-personal-voice-status role="status"')+
@@ -99,6 +100,7 @@ export function mountPersonalSettings(s){
   if(s.modal!=='prefs')return;
   const root=s.root.querySelector('[data-personal-settings]');
   if(!root)return;
+  mountAppearance(root.querySelector('[data-personal-group="appearance"]'),s.ctx.lang,open=>{s.appearanceOpen=open;});
   const voice=s.ctx.mountVoice?personalVoiceFor(s.v.code,s.v.me):null;
   if(!root.dataset.personalBound){
     root.dataset.personalBound='true';

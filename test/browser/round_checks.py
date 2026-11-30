@@ -3,6 +3,7 @@ import asyncio
 import base64
 import re
 import time
+from urllib.parse import urlsplit
 
 from playwright.async_api import expect
 
@@ -213,22 +214,35 @@ async def scene_performance(original,phone):
     context=await original.context.browser.new_context(
         storage_state=await original.context.storage_state(),viewport=original.viewport_size,
         is_mobile=phone,has_touch=phone,reduced_motion='reduce' if phone else 'no-preference')
+    # Exercise the automatic wide/narrow resolution choice independently of
+    # CPU counts assigned by a particular CI runner. Native reduced-motion and
+    # viewport media queries and real image transfers are left intact.
+    await context.add_init_script("""(() => {
+      Object.defineProperty(navigator, 'hardwareConcurrency', {get:()=>8});
+      Object.defineProperty(navigator, 'deviceMemory', {get:()=>8});
+    })()""")
     page=await context.new_page()
     cdp=await context.new_cdp_session(page)
     await cdp.send('Network.enable')
     await cdp.send('Network.setCacheDisabled',{'cacheDisabled':True})
     await cdp.send('Emulation.setCPUThrottlingRate',{'rate':4 if phone else 1})
     responses={}
+    def requested(event):
+        path=urlsplit(event['request']['url']).path
+        if '/art/' not in path:
+            return
+        relative=path.split('/art/',1)[1]
+        if relative.startswith('themes/') or re.fullmatch(r'(hero|hall|table)(-small)?\.webp',relative):
+            responses[event['requestId']]={'name':relative,'status':None,'bytes':0}
     def response(event):
-        url=event['response']['url']
-        name=url.rsplit('/',1)[-1]
-        if re.fullmatch(r'(hall|table)(-small)?\.webp',name):
+        item=responses.get(event['requestId'])
+        if item is not None:
             headers={k.lower():v for k,v in event['response']['headers'].items()}
             length=headers.get('content-length','')
-            responses[event['requestId']]={'name':name,'status':event['response']['status'],
-                'bytes':int(length) if str(length).isdigit() else 0}
+            item.update(status=event['response']['status'],bytes=int(length) if str(length).isdigit() else 0)
     def finished(event):
         if event['requestId'] in responses:responses[event['requestId']]['wire']=event['encodedDataLength']
+    cdp.on('Network.requestWillBeSent',requested)
     cdp.on('Network.responseReceived',response)
     cdp.on('Network.loadingFinished',finished)
     try:
@@ -241,12 +255,10 @@ async def scene_performance(original,phone):
         while sum('wire' in v for v in responses.values())<2 and time.monotonic()<stop:
             await asyncio.sleep(.15)
         data=await page.evaluate(r"""() => {
-          const all=performance.getEntriesByType('resource'), board=document.querySelector('.rt-table-disc');
-          return {images:all.filter(e=>/\/(hall|table)(-small)?\.webp$/.test(new URL(e.name).pathname))
-            .map(e=>({name:new URL(e.name).pathname.split('/').pop(),bytes:e.encodedBodySize,wire:e.transferSize,ms:Math.round(e.duration)})),
-            hero:all.some(e=>new URL(e.name).pathname.endsWith('/hero.webp')),
-            cssHall:getComputedStyle(document.querySelector('.rt-table-panel')).backgroundImage.split('url(').pop().split('/').pop(),
-            cssTable:getComputedStyle(board).backgroundImage.split('/').pop(),tableWidth:board.getBoundingClientRect().width,
+          const root=document.documentElement, board=document.querySelector('.rt-table-disc');
+          return {quality:root.dataset.quality,theme:root.dataset.theme,motion:root.dataset.motion,
+            cssHall:getComputedStyle(document.querySelector('.rt-table-panel')).backgroundImage,
+            cssTable:getComputedStyle(board).backgroundImage,tableWidth:board.getBoundingClientRect().width,
             firstContentfulPaint:Math.round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime||0),
             readyMs:Math.round(performance.now()),
             reduced:matchMedia('(prefers-reduced-motion:reduce)').matches};
@@ -256,12 +268,15 @@ async def scene_performance(original,phone):
                 body=await cdp.send('Network.getResponseBody',{'requestId':request_id})
                 item['bytes']=len(base64.b64decode(body['body'])) if body['base64Encoded'] else len(body['body'].encode())
         data['network']=list(responses.values())
-        expected={s+('-small' if phone else '')+'.webp' for s in ['hall','table']}
-        assert {e['name'] for e in data['network']}==expected, data
+        suffix='-small.webp' if phone else '.webp'
+        hall='themes/hall'+suffix
+        grain='table'+suffix
+        assert data['theme']=='classic' and data['quality']==('standard' if phone else 'high'),data
+        assert '/art/'+hall in data['cssHall'] and '/art/'+grain in data['cssTable'],data
+        assert {e['name'] for e in data['network']}=={hall,grain},data
         assert len(data['network'])==2 and all(e['status']==200 and e['bytes']>0 and e.get('wire',0)>0 for e in data['network']),data
-        assert not data['hero'],data
         if phone:
-            assert data['reduced']
+            assert data['reduced'] and data['motion']=='off'
             assert await page.locator('.rt-shell').evaluate("e=>getComputedStyle(e,'::before').animationName==='none'")
         else:
             await open_room_tool(page, 'prefs')
@@ -279,4 +294,4 @@ async def scene_performance(original,phone):
 
 
 async def lamp(page):
-    return await page.locator('.rt-shell').evaluate("e=>getComputedStyle(e).getPropertyValue('--court-glow').trim()")
+    return await page.locator('.v4-top').evaluate("e=>getComputedStyle(e).boxShadow")

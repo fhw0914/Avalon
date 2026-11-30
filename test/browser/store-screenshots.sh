@@ -15,6 +15,7 @@ case "$1" in
       done
     done
     ;;
+  themes) version=v8; scenes='home board-classic board-templar board-forest board-royal board-arena appearance materials mobile low' ;;
   *) exit 2 ;;
 esac
 captures=$2

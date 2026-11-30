@@ -80,6 +80,17 @@ async def preferences(page, lang, directory):
     await volume.press("ArrowRight" if old_volume else "ArrowLeft")
     await expect(volume).to_have_value(str(old_volume))
     await motion.click()
+    # Changing visual preferences in the same dialog must leave the audio
+    # controls and explicit microphone consent alone.
+    gallery = dialog.locator('[data-personal-group=appearance]')
+    await gallery.locator('summary').click()
+    await gallery.locator('[data-theme-choice=forest]').click()
+    await expect(page.locator('html')).to_have_attribute('data-theme','forest')
+    await expect(volume).to_have_value(str(old_volume))
+    assert await page.evaluate("window.qaMicRequests") == 0
+    await gallery.locator('[data-theme-choice=classic]').click()
+    await expect(page.locator('html')).to_have_attribute('data-theme','classic')
+    await gallery.locator('summary').click()
     # The language control must update the same open dialog and retain focusable controls.
     other = "en" if lang == "zh" else "zh"
     await dialog.locator("[data-personal-language]").select_option(other)
