@@ -22,6 +22,7 @@ const strings = {
   testBlocked:['扬声器测试未能播放。请查看本机的音频输出和浏览器播放权限，再点一次测试。','Speaker test could not play. Check your audio output and browser playback permission, then try again.'],
   diagnostics:['连接诊断','Connection diagnostics'], refreshDiagnostics:['更新诊断','Refresh diagnostics'],
   diagHelp:['仅在此设备显示。RTP 包反映网络收发，采样反映接收端处理。播放器状态不能测量实际扬声器音量。','Shown only on this device. Packets describe network traffic, samples describe received audio, and player status cannot measure physical speaker volume.'],
+  mixPaused:['混合播放已暂停。若听不全其他玩家，请点击恢复播放。','Mixed playback is paused. If some voices are missing, tap Enable playback.'],
   outputChoice:['播放方式','Playback method'],outputAuto:['自动','Automatic'],outputMixed:['混合播放','Mixed audio'],outputNative:['原生播放器','Inline player'],
   mixHelp:['自动模式将多个玩家混合到同一输出。若测试音正常、仍听不到某人，可在这里尝试其他播放方式。','Automatic mode mixes several voices into one output. If the speaker test works but voices are missing, try another playback method.'],
   diagNoPeers:['暂无已获准的语音连接。','No authorized peer connection yet.'], transport:['连接','Connection'], path:['路径','Path'], packets:['RTP 包（发 / 收）','RTP packets (sent / received)'], samples:['接收采样','Received samples'], codec:['编码（发 / 收）','Codec (out / in)'], renderer:['本机输出','Local output'],
@@ -55,7 +56,7 @@ const strings = {
   sendError: ['麦克风已连接，但音轨无法发送。请重新连接语音或选择其他输入。', 'Your microphone is available, but its audio track could not be sent. Reconnect voice or choose another input.'],
   interruptedMic: ['语音重连后麦克风保持关闭，可手动重新打开。', 'Your microphone was switched off when the connection dropped. Enable it to speak again.'],
   lostMic: ['麦克风已断开，请重新打开或选择其他设备。', 'Microphone disconnected. Enable it again or choose another input.'],
-  resumed: ['播放声音', 'Enable playback'], playBlocked: ['浏览器已暂停音频，点击恢复播放。', 'The browser paused audio. Tap to resume playback.'],
+  resumed: ['恢复播放', 'Enable playback'], playBlocked: ['浏览器已暂停音频，点击恢复播放。', 'The browser paused audio. Tap to resume playback.'],
   noPeers: ['其他真人玩家加入语音后，可分别调节音量。', 'Individual volume controls appear when other players join voice.'],
   mute: ['静音', 'Mute'], unmute: ['恢复', 'Unmute'], volume: ['音量', 'Volume'],
   failed: ['有语音连接未建立；更换网络或由部署者配置 TURN 中继。', 'A peer could not connect. Try another network or ask the operator to configure TURN.'],
@@ -825,7 +826,11 @@ class VoiceRoom {
     const peers=[...this.peers.values()];
     const online=peers.filter(p=>this.linkStatus(p)==='connected').length;
     const failed=peers.some(p=>this.linkStatus(p)==='failed');
-    this.needsGesture=peers.some(p=>p.route==='blocked');
+    const sourceCount=this.audibleSources();
+    const mixPaused=!!this.audioContext && this.audioContext.state!=='running' && !this.speakerMuted &&
+      active && sourceCount>0 && preferMixedOutput(this.outputMode,sourceCount,peers.some(p=>p.stalledOutput));
+    const playbackBlocked=peers.some(p=>p.route==='blocked');
+    this.needsGesture=playbackBlocked||mixPaused;
     const enabled=this.view.settings.voiceEnabled!==false;
     const listening=this.joined&&active;
     this.panel.dataset.joined=String(this.joined);this.panel.dataset.canSend=String(!!this.allowed());
@@ -863,7 +868,7 @@ class VoiceRoom {
     let issue=(this.quotaBlocked?'quotaStop':this.error)||(this.networkLost?'network':this.needsMicTap&&can?'tapForMic':this.wasInterrupted&&!this.autoResume?'interruptedMic':'');
     if(!supported)issue=window.isSecureContext?'unsupported':'insecure';
     else if(failed&&!issue)issue=hasRelay(this.iceServers)?'failed':'noRelay';
-    else if(this.needsGesture&&!issue)issue='playBlocked';
+    else if(this.needsGesture&&!issue)issue=playbackBlocked?'playBlocked':'mixPaused';
     this.notice.hidden=!issue;this.notice.textContent=issue?t(issue):'';
     this.mixOutput.value=this.outputMode;this.mixOutput.disabled=!(window.AudioContext||window.webkitAudioContext);
     ['outputAuto','outputMixed','outputNative'].forEach((key,i)=>{this.mixOutput.options[i].textContent=t(key);});

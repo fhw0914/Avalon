@@ -119,6 +119,38 @@
       panelText: panel?.innerText?.slice(0,220), capture:trace.slice(-5)};
 
   };
+  const signalErrors=[];
+  const originalFetch=window.fetch;
+  window.fetch=async function(...args){
+    const response=await originalFetch.apply(this,args);
+    if(!response.ok){
+      const path=new URL(response.url).pathname.split('/').pop();
+      if(['state','voice','action'].includes(path)){
+        const err=await response.clone().json().catch(()=>({}));
+        signalErrors.push([path,response.status,err?.error||'other']);
+      }
+    }
+    return response;
+  };
+  if(typeof WebSocket==='function'){
+    const Raw=WebSocket;
+    window.WebSocket=class extends Raw {
+      constructor(...args){super(...args);this.addEventListener('message',e=>{
+        try { const x=JSON.parse(e.data);if(x?.error)signalErrors.push(['socket',x.error]); }catch{}
+      });}
+    };
+  }
+  async function lifecycle() {
+    const st=await headerStats(),panel=document.querySelector('.voice-panel');
+    return {roomPhase:document.querySelector('.rt-shell')?.dataset.roomPhase,
+      panel:panel?{...panel.dataset}:null,permission:st.permission,mic:st.mic,capture:st.capture,
+      activePeers:[...peers].filter(pc=>pc.signalingState!=='closed').map(pc=>{
+        const dirs=desc=>desc?.sdp.match(/^a=(?:recvonly|sendonly|sendrecv|inactive)$/gm);
+        return {signaling:pc.signalingState,ice:pc.iceConnectionState,connection:pc.connectionState,
+          local:dirs(pc.localDescription),remote:dirs(pc.remoteDescription),
+          transceivers:pc.getTransceivers().map(t=>[t.direction,t.currentDirection,t.sender.track?.readyState])};
+      }),recentErrors:signalErrors.slice(-10)};
+  }
   async function mediaPaths() {
     // Inspect native reports after a rendered-output failure, without storing
     // addresses, SDP, room credentials or any audio content.
@@ -153,5 +185,5 @@
     await Promise.all([...contexts].map(ctx=>ctx.suspend()));
     return [...contexts].map(ctx=>ctx.state);
   }
-  window.__qaAudio={probe,stats:headerStats,gainFor,suspendReceiverContexts,mediaPaths};
+  window.__qaAudio={probe,stats:headerStats,gainFor,suspendReceiverContexts,mediaPaths,lifecycle};
 })();

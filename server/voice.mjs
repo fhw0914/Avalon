@@ -137,7 +137,7 @@ async function deliver(db, code, id, body, items, now) {
     code,body.epoch,now-LEASE,code,body.epoch,id,body.clientId,code,body.epoch,id,body.clientId,now).run();
 }
 
-async function inbox(db, env, code, body, id, peers, now) {
+async function inbox(db, env, code, body, id, now) {
   // When there is nothing to deliver, this index probe reads at most one row.
   // Charge the complete page envelope only if a message actually exists.
   const args=[code,body.epoch,id,body.clientId,body.after??0];
@@ -154,8 +154,7 @@ async function inbox(db, env, code, body, id, peers, now) {
     ORDER BY s.id`;
   const read=()=>db.prepare(q).bind(code,body.epoch,now-LEASE,...args,code,id,body.epoch,body.clientId).all();
   const rows=(env.readInbox?await env.readInbox(read):await read()).results;
-  const ready=new Map(peers.map(p=>[p.id,p.clientId]));
-  return {cursor:rows.at(-1)?.id??(body.after??0),messages:rows.filter(s=>s.fresh&&s.expires>now&&ready.get(s.source)===s.source_client)
+  return {cursor:rows.at(-1)?.id??(body.after??0),messages:rows.filter(s=>s.fresh&&s.expires>now)
     .map(s=>({id:s.id,from:s.source,fromClient:s.source_client,key:s.nonce,kind:s.kind,data:JSON.parse(s.data)}))};
 }
 
@@ -188,23 +187,37 @@ export async function handleVoice(db, env, code, key, body) {
     }
   }
   const roster = await peersAndEnrollment(db,env,code,id,body,now,room.players);
-  const peers = roster.filter(m => eligibleVoicePeer(room,id,m.player,voice,now))
-    .map(m => ({id:m.player,clientId:m.client}));
   await deliver(db,code,id,body,outgoing,now);
-  const {cursor,messages} = await inbox(db,env,code,body,id,peers,now);
+  const {cursor,messages}=await inbox(db,env,code,body,id,now);
 
-  // Concurrent kicks, changing room options and phase transitions revoke access even
-  // while a poll is in flight. Re-read only the revision unless it actually changed.
-  const current = await db.prepare('SELECT revision FROM avalon_rooms WHERE code=?').bind(code).first();
-  if (!current) fail('ROOM_NOT_FOUND');
-  const checkTime = Date.now();
-  const fresh = current.revision !== row.revision
+  // A sender can enroll and publish an offer after the first roster read.
+  // When returning messages, read their updated peer list and the room revision
+  // together, before handing the cursor to the client. Idle polls verify only
+  // the caller's registration; each lookup is bounded by the ten occupied seats.
+  const checkTime=Date.now();
+  // Join against the current persisted seats. A new lobby player can both join
+  // the game and publish their first offer after the original room snapshot.
+  const memberFilter=messages.length
+    ? "m.player IN (SELECT json_extract(value,'$.id') FROM json_each(r.payload,'$.room.players'))"
+    : 'm.player=?';
+  const params=messages.length?[body.epoch,checkTime-LEASE,code]:[body.epoch,id,checkTime-LEASE,code];
+  const checked=(await db.prepare(`SELECT r.revision,m.player,m.client,m.seen
+    FROM avalon_rooms r LEFT JOIN avalon_voice_members m ON m.room=r.code AND m.epoch=?
+      AND ${memberFilter} AND m.seen>?
+    WHERE r.code=?`).bind(...params).all()).results;
+  if(!checked.length) fail('ROOM_NOT_FOUND');
+  const fresh=checked[0].revision!==row.revision
     ? authorized((await readRoom(db,code,checkTime)).payload,key,checkTime)
     : {room,id,voice:voiceView(room,id,checkTime)};
-  if (fresh.voice.epoch !== voice.epoch) fail('STALE_PHASE');
-  const allowed = peers.filter(p => eligibleVoicePeer(fresh.room,id,p.id,fresh.voice,checkTime));
-  const visible = new Set(allowed.map(p => p.id));
-  const response = {voice:fresh.voice,peers:allowed,cursor,relayAllowed:env.TURN_COST_MODE==='unmetered'&&!!env.TURN_URLS&&!!env.TURN_SHARED_SECRET,signals:messages.filter(s => visible.has(s.from))};
+  if(fresh.voice.epoch!==voice.epoch) fail('STALE_PHASE');
+  if(!checked.some(m=>m.player===id && m.client===body.clientId)) fail('ACCESS');
+  const finalRoster=messages.length?checked:roster;
+  const allowed=finalRoster.filter(m=>m.seen>checkTime-LEASE && eligibleVoicePeer(fresh.room,id,m.player,fresh.voice,checkTime))
+    .map(m=>({id:m.player,clientId:m.client}));
+  const visible=new Map(allowed.map(p=>[p.id,p.clientId]));
+  const response={voice:fresh.voice,peers:allowed,cursor,
+    relayAllowed:env.TURN_COST_MODE==='unmetered'&&!!env.TURN_URLS&&!!env.TURN_SHARED_SECRET,
+    signals:messages.filter(s=>visible.get(s.from)===s.fromClient)};
   if (body.config) response.iceServers = await voiceIceServers(env,code,id,now);
   return response;
 }

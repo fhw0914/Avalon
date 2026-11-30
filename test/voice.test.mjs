@@ -347,3 +347,62 @@ test('open rooms admit all simultaneous speakers in proposal, discussion and sum
     }
   }
 });
+
+test('a newly enrolled speaker and an offer committed after the listener roster read are delivered together',async t=>{
+  const l=lab(t),[listener,...others]=await l.room(5);
+  const roomUrl='/'+listener.code;
+  const kick=await l.send(roomUrl+'/action',{action:{type:'kick',target:others.at(-1).playerId},requestId:crypto.randomUUID()},listener.token);
+  assert.equal(kick.status,200);
+  await l.voice(listener,{},true);
+  const offer=signal(listener);
+  let injected=false,speaker;
+  l.env.DB={...l.db,prepare(sql){
+    const query=l.db.prepare(sql);
+    return {bind(...args){
+      const statement=query.bind(...args);
+      return {...statement,async all(){
+        const snapshot=await statement.all();
+        if(!injected && sql.startsWith('SELECT player,client,epoch,seen')){
+          injected=true;
+          speaker={...await l.send(roomUrl+'/join',{name:'Just arrived'}),client:crypto.randomUUID()};
+          assert.equal(speaker.status,200);
+          assert.equal((await l.voice(speaker,{},true)).status,200);
+          assert.equal((await l.voice(speaker,{signals:[offer]})).status,200);
+        }
+        return snapshot;
+      }};
+    }};
+  }};
+  const response=await l.voice(listener);
+  assert.equal(response.status,200);assert.equal(injected,true);
+  assert.deepEqual(response.peers,[{id:speaker.playerId,clientId:speaker.client}]);
+  assert.equal(response.signals.length,1);
+  const [message]=response.signals;
+  assert.equal(message.key,offer.key);assert.equal(message.from,speaker.playerId);
+  assert.equal(message.fromClient,speaker.client);assert.equal(response.cursor,message.id);
+  assert.deepEqual((await l.voice(listener,{after:response.cursor})).signals,[]);
+});
+
+test('a replaced recipient registration cannot receive an offer that was already read in flight',async t=>{
+  const l=lab(t),[destination,source]=await l.room(5);
+  const nextTab={...destination,client:crypto.randomUUID()};
+  for(const member of [destination,source])await l.voice(member,{},true);
+  await l.voice(source,{signals:[signal(destination)]});
+  let replaced=false;
+  l.env.DB={...l.db,prepare(sql){
+    const statement=l.db.prepare(sql);
+    return {bind(...args){
+      const bound=statement.bind(...args);
+      return {...bound,async all(){
+        const page=await bound.all();
+        if(!replaced && sql.startsWith('SELECT s.id,s.source')){
+          replaced=true;assert.equal((await l.voice(nextTab,{},true)).status,200);
+        }
+        return page;
+      }};
+    }};
+  }};
+  const response=await l.voice(destination);
+  assert.equal(replaced,true);assert.equal(response.error,'ACCESS');
+  assert.deepEqual((await l.voice(nextTab)).signals,[]);
+});

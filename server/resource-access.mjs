@@ -78,7 +78,18 @@ export function resourceCost(op, body, workerRequests=1) {
   return {workerRequests,readRows,writeRows,storageBytes};
 }
 export function primaryDB(env) {
-  return env.DB.withSession ? env.DB.withSession('first-primary') : env.DB;
+  const mode=assertFreeHosting(env);
+  const db=env.DB.withSession?env.DB.withSession('first-primary'):env.DB;
+  if(mode!=='sites-free-window')return db;
+  // An already admitted HTTP request or open socket can straddle the hosting
+  // cutoff. Recheck at the actual D1 dispatch, including cleanup/settlement.
+  return {prepare(sql){return {bind(...args){
+    const run=method=>{
+      assertFreeHosting(env);
+      return db.prepare(sql).bind(...args)[method]();
+    };
+    return {first:()=>run('first'),all:()=>run('all'),run:()=>run('run')};
+  }};}};
 }
 export async function guarded(db,env,op,body,workerRequests,perform,publicStatus=false) {
   assertFreeHosting(env);

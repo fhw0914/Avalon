@@ -82,24 +82,35 @@ async def run(url,mode,directory):
                     'voiceTurnSeconds':0,'revealSeconds':2,'botCount':0})
                 for p in seats:await arm(p)
                 all_senders=set(range(4))
+                async def media_context():
+                    for p in seats:
+                        state=await p.state()
+                        print('Media state',p.index, {k:state['voice'].get(k) for k in ('mode','canSend','canReceive','endsAt','channel')},
+                              'phase='+state['phase'], 'leader='+str(next((q.index for q in group if q.pid==state['leaderId']),None)),
+                              'client='+json.dumps(await p.page.evaluate('() => __qaAudio.lifecycle()')),flush=True)
                 async def heard(senders,label,muted=(),seconds=40):
                     for p in seats:
-                        if p.index not in senders or p.index not in (1,3):continue
+                        if p.index not in senders:continue
                         # A port that cannot report an existing capture grant
                         # legitimately requires another deliberate mic gesture.
                         # Chromium's OS-granted devices must resume unaided.
                         permission=await p.page.evaluate("async()=>{try{return (await navigator.permissions.query({name:'microphone'})).state}catch{return 'unavailable'}}")
-                        if permission=='granted':continue
                         panel=p.page.locator('.voice-panel')
                         await expect(panel).to_have_attribute('data-can-send','true',timeout=15000)
-                        await p.page.wait_for_timeout(400)
-                        if await panel.get_attribute('data-mic-switch')=='off':
-                            await press(p,'mic')
+                        if permission!='granted':
+                            await p.page.wait_for_timeout(400)
+                            if await panel.get_attribute('data-mic-switch')=='off':
+                                await press(p,'mic')
+                                print(f'Seat {p.index+1} confirmed microphone for {label}; permission API = {permission}.',flush=True)
+                        try:
                             await expect(voice_btn(p,'mic')).to_have_attribute('aria-pressed','true',timeout=10000)
-                            print(f'Seat {p.index+1} confirmed microphone for {label}; permission API = {permission}.',flush=True)
+                        except AssertionError:
+                            await media_context()
+                            raise
                     try:
                         await expect_playback(monitors,senders,label,muted,seconds)
                     except AssertionError:
+                        await media_context()
                         await asyncio.gather(*(p.page.evaluate('() => __qaAudio.probe()') for p in seats))
                         await asyncio.sleep(.6)
                         readings=[]

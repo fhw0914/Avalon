@@ -106,7 +106,7 @@ jobs:
             python test/browser/voice_ai.py "$SUITE" "$GAME_URL"
           fi
       - uses: actions/upload-artifact@v4
-        if: matrix.suite == 'voice-output-free' && success()
+        if: success() && matrix.suite == 'voice-output-free' && github.event_name == 'push' && github.ref == 'refs/heads/feature/cross-device-voice-and-quota-protection'
         with:
           name: avalon-live-audio-scenes
           path: test-results/v5-voice-diagnostics.png

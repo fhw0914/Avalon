@@ -48,7 +48,7 @@ export function openRoomChannel(origin,seat,onState,onChange,onServiceError=()=>
       const error=Object.assign(new Error(msg.error),{resetAt:msg.resetAt??null,reason:msg.reason});
       q.reject(error);
       onServiceError(msg,q.op);
-      if(q.op==='open' || msg.error==='QUOTA_STOPPED' ||
+      if(q.op==='open' || ['QUOTA_STOPPED','QUOTA_ROOM_DORMANT'].includes(msg.error) ||
           (q.op==='state'&&['ACCESS','ROOM_NOT_FOUND'].includes(msg.error))) close(msg.error);
     };
     ws.onclose=event=>{

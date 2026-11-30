@@ -88,3 +88,29 @@ test('scheduled reconnect checks the latest quota before opening a new connectio
   t.mock.timers.tick(130_000);
   assert.equal(sockets.length,1);channel.close();
 });
+
+test('a dormant room waits its two minutes without blocking another room, leaving, or local practice',()=>{
+  let now=12_000;
+  const db=storage(),one=quotaCache(db,'local.test',()=>now),two=quotaCache(db,'local.test',()=>now);
+  const end=now+120_000,notice={error:'QUOTA_ROOM_DORMANT',reason:'room-capacity',resetAt:end};
+  assert.equal(one.record(notice),false);
+  assert.equal(one.record(notice,'123456'),true);
+  assert.equal(one.record(notice,'123456'),false);
+  for(const op of ['state','voice','join','events','action']) {
+    assert.equal(two.forPath('/api/rooms/123456/'+op),'QUOTA_ROOM_DORMANT');
+    assert.equal(two.forPath('/api/rooms/678901/'+op),undefined);
+  }
+  assert.equal(one.forPath('/api/rooms/123456/action',{action:{type:'leave'}}),undefined);
+  assert.equal(one.forPath('/api/rooms/practice/state'),undefined);
+  assert.equal(one.forPath('/api/rooms'),undefined);
+  assert.deepEqual(one.read(),{});
+  assert.equal(one.nextChange(one.read('123456')),end);
+  one.record({...notice,resetAt:end+1},'111111');
+  two.record({error:'QUOTA_OPTIONAL',resetAt:null});
+  assert.equal(one.forPath('/api/rooms/123456/voice'),'QUOTA_ROOM_DORMANT');
+  assert.equal(one.forPath('/api/rooms/678901/voice'),'QUOTA_OPTIONAL');
+  two.clearManual('QUOTA_OPTIONAL');
+  now=end;
+  assert.equal(one.forPath('/api/rooms/123456/state'),undefined);
+  assert.equal(one.forPath('/api/rooms/111111/state'),'QUOTA_ROOM_DORMANT');
+});

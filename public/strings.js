@@ -7,6 +7,7 @@ const copy = {
   QUOTA_ADMISSION:['联机额度接近上限，暂时停止新玩家入场和开局。','Online capacity is nearly exhausted. New admissions and game starts are paused.'],
   QUOTA_CREATE:['联机额度受保护，暂时停止新建房间。','New rooms are paused to protect the remaining online quota.'],
   QUOTA_OPTIONAL:['为保护剩余额度，远程语音等可选服务已暂停。','Optional online services, including voice signaling, are paused to preserve capacity.'],
+  QUOTA_ROOM_DORMANT:['当前活跃房间已满。这个房间的进度已保留，两分钟后会再尝试恢复。你仍可加入其他活跃房间或进行本地练习。','Active rooms are at capacity. This room is saved and will retry in two minutes. You can join another active room or play solo practice.'],
   QUOTA_ROOMS:['并发房间已满，请等现有房间释放后再试。','The active room limit has been reached. Try again when a room closes.'],
   practice:['单人练习','Solo practice'],practiceResume:['继续单人练习','Resume solo practice'],
   practiceHint:['选择人数，空位由 AI 补齐。进度保存在这台设备上。','Choose a table size. Bots fill the remaining seats, and this device saves your game.'],

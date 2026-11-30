@@ -1,4 +1,4 @@
-import {quotaCache,quotaError,isQuotaError} from './quota-client.js';
+import {quotaCache,quotaError,isQuotaError,roomForPath} from './quota-client.js';
 import {openRoomChannel} from './room-channel.js';
 import {icon} from './icons.js';
 import {translate} from './strings.js';
@@ -18,29 +18,32 @@ const store = {
 const budget=quotaCache(store,new URL(api||location.origin).host);
 let resetTimer,appliedStop='',lastStage=null,reopenAfterBudget;
 const httpInFlight=new Map();
-function paused(){return !session?.local && !!budget.read().QUOTA_STOPPED;}
-function budgetMessage(data) {
-  if(isQuotaError(data?.error)) {budget.record(data);syncBudget();}
+function paused(){
+  const items=budget.read(session?.code);
+  return !session?.local && !!(items.QUOTA_STOPPED||items.QUOTA_ROOM_DORMANT);
+}
+function budgetMessage(data,room) {
+  if(isQuotaError(data?.error)) {budget.record(data,room);syncBudget();}
 }
 function stopFor(path,body) {
   const code=budget.forPath(path,body);
   if(!code)return;
   syncBudget();
-  throw quotaError({error:code,...budget.read()[code]});
+  throw quotaError({error:code,...budget.read(roomForPath(path))[code]});
 }
 function syncBudget() {
-  const items=budget.read();
-  const code=!session?.local && (items.QUOTA_STOPPED?'QUOTA_STOPPED':items.QUOTA_OPTIONAL?'QUOTA_OPTIONAL':'');
-  const signature=code?JSON.stringify([code,items[code].resetAt,items[code].reason]):'';
+  const items=budget.read(session?.code);
+  const code=!session?.local && ['QUOTA_STOPPED','QUOTA_ROOM_DORMANT','QUOTA_OPTIONAL'].find(scope=>items[scope]);
+  const signature=code?JSON.stringify([code,items[code].resetAt,code==='QUOTA_ROOM_DORMANT'?session?.code:items[code].reason]):'';
   const previous=appliedStop,changed=signature!==previous;
   appliedStop=signature;
   if(changed && code) {
     const stop=items[code];
     window.dispatchEvent(new CustomEvent('avalon:quota-stop',{detail:{resetAt:stop.resetAt}}));
     for(const [controller,path] of httpInFlight) {
-      if(code==='QUOTA_STOPPED'||path.endsWith('/voice'))controller.abort();
+      if(code==='QUOTA_STOPPED' || code==='QUOTA_ROOM_DORMANT' && roomForPath(path)===session?.code || code==='QUOTA_OPTIONAL' && path.endsWith('/voice'))controller.abort();
     }
-    if(code==='QUOTA_STOPPED') {
+    if(code!=='QUOTA_OPTIONAL') {
       clearTimeout(pollTimer);roomChannel?.close(code);roomChannel=null;reopenAfterBudget=null;closeMedia();
       if(dialog.open) dialog.close();
       if(session)showRestore();
@@ -50,7 +53,7 @@ function syncBudget() {
     }
   }
   paintBudget(items);
-  if(changed && previous && session && !session.local && !items.QUOTA_STOPPED) {
+  if(changed && previous && session && !session.local && !items.QUOTA_STOPPED && !items.QUOTA_ROOM_DORMANT) {
     if(!roomChannel){reopenAfterBudget=session;refresh();}
     else if(view)paintRoom();
   }
@@ -71,7 +74,7 @@ function observeStage(data) {
   if(changed)syncBudget();
   else if(before?.stage!==lastStage?.stage || before?.resetAt!==lastStage?.resetAt)paintBudget();
 }
-function paintBudget(items=budget.read()){
+function paintBudget(items=budget.read(session?.code)){
   clearTimeout(resetTimer);
   if(lastStage?.resetAt && lastStage.resetAt<=Date.now()) lastStage=null;
   const el=byId('quota-notice'),code=items.QUOTA_STOPPED?'QUOTA_STOPPED':Object.keys(items)[0];
@@ -205,7 +208,7 @@ async function request(path,{method='GET',body,token}={}) {
       const resetAt=delay && (/^\d+$/.test(delay)?Date.now()+Number(delay)*1000:Date.parse(delay));
       payload={error:'QUOTA_STOPPED',resetAt:Number.isFinite(resetAt)?resetAt:null,reason:'provider-limit'};
     }
-    if(isQuotaError(payload?.error)){budgetMessage(payload);throw quotaError(payload);}
+    if(isQuotaError(payload?.error)){budgetMessage(payload,roomForPath(path));throw quotaError(payload);}
     throw new Error(payload?.error||'UNAVAILABLE');
   }
   if(!payload) throw new Error('UNAVAILABLE');
@@ -280,13 +283,13 @@ function startChannel(seat) {
   },(msg,op)=>{
     if(session!==seat)return;
     if((op==='open'||op==='state')&&['ACCESS','ROOM_NOT_FOUND'].includes(msg.error)){detach(true);toast(t('noSeat'));return;}
-    budgetMessage(msg);
+    budgetMessage(msg,seat.code);
   },op=>session===seat&&!budget.forPath('/api/rooms/'+seat.code+'/'+(op==='voice'?'voice':'state')));
 }
 function resume(seat,data) {
   if(session && session!==seat)closeMedia();
   roomChannel?.close();roomChannel=null;reopenAfterBudget=null;desiredRevision=-1;
-  session=seat;view=null;revision=-1;delay=0;showingOffline=false;
+  session=seat;appliedStop='';view=null;revision=-1;delay=0;showingOffline=false;
   if(!seat.local)startChannel(seat);
   if(!seat.local){store.set('active',seat.code);store.remove('reserve');}
   roomUrl(seat.code);clearTimeout(pollTimer);
